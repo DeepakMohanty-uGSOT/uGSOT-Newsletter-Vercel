@@ -24,6 +24,20 @@ export const newslettersTable = pgTable("newsletters", {
   // purged, so restoring works even after the PDF-attached email was sent.
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
   deletedByAdminEmail: text("deleted_by_admin_email"),
+  // Scheduled send: an admin/super-admin can pick a future date/time instead
+  // of sending immediately. scheduledStatus is null for newsletters that
+  // have never been scheduled; "pending" while waiting for the cron job to
+  // pick it up, "sending" while a cron run has claimed it (prevents a
+  // second concurrent cron invocation from double-sending it), "sent" once
+  // delivered, "failed" if the send itself errored, and "cancelled" if an
+  // admin cancelled it before it fired. scheduledRecipients is a
+  // JSON-encoded array of employee emails (same shape as the immediate
+  // send's customEmails); null means "all employees at send time".
+  scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
+  scheduledStatus: text("scheduled_status"),
+  scheduledByAdminEmail: text("scheduled_by_admin_email"),
+  scheduledRecipients: text("scheduled_recipients"),
+  scheduledSentAt: timestamp("scheduled_sent_at", { withTimezone: true }),
 });
 
 // Hand-written rather than `createInsertSchema(newslettersTable)` — see

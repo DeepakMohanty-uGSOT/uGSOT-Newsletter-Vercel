@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import multer from "multer";
 import { createClient } from "@supabase/supabase-js";
 import { db, newslettersTable, employeesTable, emailLogsTable, themesTable } from "../../_lib/db/index.js";
-import { eq, count, sql, desc, and, isNull, lt } from "drizzle-orm";
+import { eq, count, sql, desc, and, isNull, lt, lte, inArray } from "drizzle-orm";
 import { requireAuth } from "../middlewares/requireAuth.js";
 import { logAudit } from "../lib/auditLog.js";
 import { logger } from "../lib/logger.js";
@@ -427,9 +427,21 @@ async function sendNewsletterEmails(
   // Build recipient list
   let recipients: Array<{ employeeEmail: string; employeeName: string }>;
   if (customEmails && customEmails.length > 0) {
+    // Look up each selected recipient's real name from the employees table
+    // instead of guessing it from the email address (that produced greetings
+    // like "Dear deepak.mohanty" instead of "Dear Deepak Mohanty").
+    const normalizedEmails = customEmails.map((email) => email.trim().toLowerCase());
+    const matchedEmployees = await db
+      .select()
+      .from(employeesTable)
+      .where(and(isNull(employeesTable.deletedAt), inArray(employeesTable.employeeEmail, normalizedEmails)));
+
+    const nameByEmail = new Map(matchedEmployees.map((emp) => [emp.employeeEmail.toLowerCase(), emp.employeeName]));
+
     recipients = customEmails.map((email) => ({
       employeeEmail: email,
-      employeeName: email.split("@")[0],
+      // Fall back to the email-derived name only if no matching employee record exists.
+      employeeName: nameByEmail.get(email.trim().toLowerCase()) ?? email.split("@")[0],
     }));
   } else {
     // Exclude soft-deleted employees (trash) from live sends.
@@ -676,56 +688,13 @@ router.post("/newsletters/upload", requireAuth, upload.single("pdf"), async (req
   res.status(201).json({ ...newsletter, totalSent: 0, totalFailed: 0 });
 });
 
-router.get("/newsletters/:id", requireAuth, async (req, res): Promise<void> => {
-  const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-  const id = parseInt(raw, 10);
-  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
-
-  const [row] = await db
-    .select({
-      id: newslettersTable.id,
-      title: newslettersTable.title,
-      topic: newslettersTable.topic,
-      description: newslettersTable.description,
-      pdfUrl: newslettersTable.pdfUrl,
-      themeId: newslettersTable.themeId,
-      uploadedAt: newslettersTable.uploadedAt,
-      totalSent: sql<number>`cast(count(case when ${emailLogsTable.deliveryStatus} = 'sent' then 1 end) as int)`,
-      totalFailed: sql<number>`cast(count(case when ${emailLogsTable.deliveryStatus} = 'failed' then 1 end) as int)`,
-      lastSentByAdminEmail: newslettersTable.lastSentByAdminEmail,
-      lastSentAt: newslettersTable.lastSentAt,
-    })
-    .from(newslettersTable)
-    .leftJoin(emailLogsTable, eq(newslettersTable.id, emailLogsTable.newsletterId))
-    .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)))
-    .groupBy(newslettersTable.id);
-
-  if (!row) { res.status(404).json({ error: "Newsletter not found" }); return; }
-  res.json(row);
-});
-
-// Soft delete -- moves the newsletter to "Recently Deleted" instead of
-// removing it immediately. The PDF is left in Supabase storage untouched
-// so restoring it later (or a scheduled/queued send referencing it) still
-// works; storage cleanup only happens on permanent delete/purge.
-router.delete("/newsletters/:id", requireAuth, async (req, res): Promise<void> => {
-  const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-  const id = parseInt(raw, 10);
-  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
-
-  const senderEmail = (req as { adminEmail?: string }).adminEmail ?? null;
-
-  const [deleted] = await db
-    .update(newslettersTable)
-    .set({ deletedAt: new Date(), deletedByAdminEmail: senderEmail })
-    .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)))
-    .returning();
-  if (!deleted) { res.status(404).json({ error: "Newsletter not found" }); return; }
-
-  await logAudit(req, { action: "newsletter.delete", targetType: "newsletter", targetId: id, targetLabel: deleted.title });
-
-  res.json({ message: "Newsletter moved to Recently Deleted" });
-});
+// NOTE: the two routes below (GET /newsletters/deleted and GET
+// /newsletters/scheduled) are literal single-segment paths, and Express
+// matches routes in registration order -- if they were registered AFTER
+// GET /newsletters/:id, that generic route would match them first
+// (with :id = "deleted" / "scheduled"), 400 on the invalid numeric ID,
+// and the frontend would silently render an empty list instead of the
+// real data. They must stay registered before GET /newsletters/:id.
 
 // Deletes anything that's been sitting in the trash for 30+ days, cleaning
 // up its PDF from Supabase storage first. Called opportunistically at the
@@ -785,6 +754,105 @@ router.get("/newsletters/deleted", requireAuth, async (req, res): Promise<void> 
     req.log.error({ err }, "Failed to get deleted newsletters");
     res.status(500).json({ error: "Failed to get deleted newsletters" });
   }
+});
+
+// Lists newsletters with a currently-pending schedule, soonest first —
+// powers the "Scheduled" view on the Newsletters page.
+router.get("/newsletters/scheduled", requireAuth, async (req, res): Promise<void> => {
+  try {
+    const { page = "1", pageSize = "20" } = req.query as Record<string, string>;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const size = Math.min(100, Math.max(1, parseInt(pageSize, 10) || 20));
+    const offset = (pageNum - 1) * size;
+
+    const whereClause = eq(newslettersTable.scheduledStatus, "pending");
+
+    const [newsletters, [{ count: total }]] = await Promise.all([
+      db
+        .select({
+          id: newslettersTable.id,
+          title: newslettersTable.title,
+          topic: newslettersTable.topic,
+          scheduledAt: newslettersTable.scheduledAt,
+          scheduledByAdminEmail: newslettersTable.scheduledByAdminEmail,
+          scheduledRecipients: newslettersTable.scheduledRecipients,
+        })
+        .from(newslettersTable)
+        .where(whereClause)
+        .orderBy(newslettersTable.scheduledAt)
+        .limit(size)
+        .offset(offset),
+      db.select({ count: count() }).from(newslettersTable).where(whereClause),
+    ]);
+
+    const withRecipientCount = newsletters.map((nl) => {
+      let recipientCount: number | null = null;
+      if (nl.scheduledRecipients) {
+        try {
+          recipientCount = (JSON.parse(nl.scheduledRecipients) as string[]).length;
+        } catch {
+          recipientCount = null;
+        }
+      }
+      return { ...nl, scheduledRecipients: undefined, recipientCount };
+    });
+
+    res.json({ newsletters: withRecipientCount, total: Number(total), page: pageNum, pageSize: size });
+  } catch (err) {
+    req.log.error({ err }, "Failed to get scheduled newsletters");
+    res.status(500).json({ error: "Failed to get scheduled newsletters" });
+  }
+});
+
+router.get("/newsletters/:id", requireAuth, async (req, res): Promise<void> => {
+  const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(raw, 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+  const [row] = await db
+    .select({
+      id: newslettersTable.id,
+      title: newslettersTable.title,
+      topic: newslettersTable.topic,
+      description: newslettersTable.description,
+      pdfUrl: newslettersTable.pdfUrl,
+      themeId: newslettersTable.themeId,
+      uploadedAt: newslettersTable.uploadedAt,
+      totalSent: sql<number>`cast(count(case when ${emailLogsTable.deliveryStatus} = 'sent' then 1 end) as int)`,
+      totalFailed: sql<number>`cast(count(case when ${emailLogsTable.deliveryStatus} = 'failed' then 1 end) as int)`,
+      lastSentByAdminEmail: newslettersTable.lastSentByAdminEmail,
+      lastSentAt: newslettersTable.lastSentAt,
+    })
+    .from(newslettersTable)
+    .leftJoin(emailLogsTable, eq(newslettersTable.id, emailLogsTable.newsletterId))
+    .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)))
+    .groupBy(newslettersTable.id);
+
+  if (!row) { res.status(404).json({ error: "Newsletter not found" }); return; }
+  res.json(row);
+});
+
+// Soft delete -- moves the newsletter to "Recently Deleted" instead of
+// removing it immediately. The PDF is left in Supabase storage untouched
+// so restoring it later (or a scheduled/queued send referencing it) still
+// works; storage cleanup only happens on permanent delete/purge.
+router.delete("/newsletters/:id", requireAuth, async (req, res): Promise<void> => {
+  const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(raw, 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+  const senderEmail = (req as { adminEmail?: string }).adminEmail ?? null;
+
+  const [deleted] = await db
+    .update(newslettersTable)
+    .set({ deletedAt: new Date(), deletedByAdminEmail: senderEmail })
+    .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)))
+    .returning();
+  if (!deleted) { res.status(404).json({ error: "Newsletter not found" }); return; }
+
+  await logAudit(req, { action: "newsletter.delete", targetType: "newsletter", targetId: id, targetLabel: deleted.title });
+
+  res.json({ message: "Newsletter moved to Recently Deleted" });
 });
 
 router.post("/newsletters/:id/restore", requireAuth, async (req, res): Promise<void> => {
@@ -871,6 +939,212 @@ router.post("/newsletters/:id/send", requireAuth, async (req, res): Promise<void
   });
 
   res.json({ sent, failed, total });
+});
+
+// ---------------------------------------------------------------------------
+// Scheduled send
+// ---------------------------------------------------------------------------
+//
+// Lets an admin or super-admin pick a future date/time instead of sending
+// right away. The actual send happens later, out-of-band, when the cron
+// endpoint below (POST /newsletters/cron/send-scheduled) is invoked by
+// Vercel Cron (see vercel.json) and finds this newsletter is now due.
+
+// Schedules (or re-schedules) a send for a future date/time. Both admin and
+// super-admin roles can call this -- requireAuth doesn't distinguish role,
+// same as every other newsletter action.
+router.post("/newsletters/:id/schedule", requireAuth, async (req, res): Promise<void> => {
+  const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(raw, 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+  const { scheduledAt, emails } = (req.body ?? {}) as { scheduledAt?: string; emails?: string[] };
+  if (!scheduledAt || typeof scheduledAt !== "string") {
+    res.status(400).json({ error: "scheduledAt is required" });
+    return;
+  }
+  const when = new Date(scheduledAt);
+  if (isNaN(when.getTime())) {
+    res.status(400).json({ error: "scheduledAt is not a valid date" });
+    return;
+  }
+  // A minute of slack for clock skew / the time it takes the request to
+  // reach the server, rather than requiring strictly "> now" on the nose.
+  if (when.getTime() < Date.now() - 60_000) {
+    res.status(400).json({ error: "scheduledAt must be in the future" });
+    return;
+  }
+
+  const [newsletter] = await db
+    .select()
+    .from(newslettersTable)
+    .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)));
+  if (!newsletter) { res.status(404).json({ error: "Newsletter not found" }); return; }
+
+  const cleanEmails = emails?.filter((e) => typeof e === "string" && e.trim().length > 0);
+  const senderEmail = (req as { adminEmail?: string }).adminEmail ?? null;
+
+  await db
+    .update(newslettersTable)
+    .set({
+      scheduledAt: when,
+      scheduledStatus: "pending",
+      scheduledByAdminEmail: senderEmail,
+      scheduledRecipients: cleanEmails && cleanEmails.length > 0 ? JSON.stringify(cleanEmails) : null,
+      scheduledSentAt: null,
+    })
+    .where(eq(newslettersTable.id, id));
+
+  await logAudit(req, {
+    action: "newsletter.schedule",
+    targetType: "newsletter",
+    targetId: id,
+    targetLabel: newsletter.title,
+    metadata: { scheduledAt: when.toISOString(), customRecipients: Boolean(cleanEmails && cleanEmails.length > 0) },
+  });
+
+  res.json({ message: "Newsletter scheduled", scheduledAt: when.toISOString() });
+});
+
+// Cancels a pending schedule. No-op error if it's not currently pending
+// (already sent, already cancelled, or never scheduled).
+router.post("/newsletters/:id/schedule/cancel", requireAuth, async (req, res): Promise<void> => {
+  const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(raw, 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+  const [updated] = await db
+    .update(newslettersTable)
+    .set({ scheduledStatus: "cancelled", scheduledAt: null, scheduledRecipients: null })
+    .where(and(eq(newslettersTable.id, id), eq(newslettersTable.scheduledStatus, "pending")))
+    .returning();
+
+  if (!updated) {
+    res.status(409).json({ error: "This newsletter doesn't have a pending schedule to cancel" });
+    return;
+  }
+
+  await logAudit(req, { action: "newsletter.schedule_cancel", targetType: "newsletter", targetId: id, targetLabel: updated.title });
+
+  res.json({ message: "Scheduled send cancelled" });
+});
+
+// Invoked by Vercel Cron (see the "crons" entry in vercel.json) on a fixed
+// schedule. Finds every newsletter whose scheduled send is now due, claims
+// each one atomically (UPDATE ... WHERE scheduled_status = 'pending', so a
+// second concurrent invocation can't double-send it), and sends it exactly
+// like the immediate-send endpoint does.
+//
+// Protected by CRON_SECRET rather than requireAuth, since Vercel Cron calls
+// this with no admin session -- it automatically sends
+// "Authorization: Bearer $CRON_SECRET" when that env var is configured on
+// the project. If CRON_SECRET isn't set, the endpoint is left open (so it
+// still works in local/dev setups that haven't configured it), but you
+// should set CRON_SECRET in production so this can't be triggered by
+// anyone who finds the URL.
+const MAX_SCHEDULED_PER_RUN = 20;
+
+router.post("/newsletters/cron/send-scheduled", async (req, res): Promise<void> => {
+  const cronSecret = process.env.CRON_SECRET;
+  if (cronSecret) {
+    const authHeader = req.headers.authorization ?? "";
+    if (authHeader !== `Bearer ${cronSecret}`) {
+      res.status(401).json({ error: "Unauthorized" });
+      return;
+    }
+  } else {
+    logger.warn("CRON_SECRET is not set — /newsletters/cron/send-scheduled is unprotected");
+  }
+
+  const due = await db
+    .select({ id: newslettersTable.id })
+    .from(newslettersTable)
+    .where(
+      and(
+        eq(newslettersTable.scheduledStatus, "pending"),
+        lte(newslettersTable.scheduledAt, new Date()),
+        isNull(newslettersTable.deletedAt)
+      )
+    )
+    .orderBy(newslettersTable.scheduledAt)
+    .limit(MAX_SCHEDULED_PER_RUN);
+
+  const results: Array<{ id: number; status: "sent" | "failed" | "skipped"; sent?: number; failed?: number }> = [];
+
+  for (const { id } of due) {
+    // Atomic claim: only proceeds if this row is still "pending" right now.
+    // Guards against a second overlapping cron invocation picking up the
+    // same newsletter.
+    const [claimed] = await db
+      .update(newslettersTable)
+      .set({ scheduledStatus: "sending" })
+      .where(and(eq(newslettersTable.id, id), eq(newslettersTable.scheduledStatus, "pending")))
+      .returning();
+
+    if (!claimed) {
+      results.push({ id, status: "skipped" });
+      continue;
+    }
+
+    // Minimal fake "request" so logAudit (which only needs adminId/
+    // adminEmail/log) can be reused as-is for a cron-triggered send.
+    const cronReq = {
+      adminId: undefined as number | undefined,
+      adminEmail: claimed.scheduledByAdminEmail ?? "scheduled-send",
+      log: { warn: (obj: unknown, msg?: string) => logger.warn(obj as Record<string, unknown>, msg) },
+    };
+
+    try {
+      let customEmails: string[] | undefined;
+      if (claimed.scheduledRecipients) {
+        try {
+          customEmails = JSON.parse(claimed.scheduledRecipients) as string[];
+        } catch {
+          customEmails = undefined;
+        }
+      }
+
+      const theme = await getEffectiveTheme(claimed);
+      const { sent, failed } = await sendNewsletterEmails(id, claimed, theme, customEmails);
+
+      await db
+        .update(newslettersTable)
+        .set({
+          scheduledStatus: "sent",
+          scheduledSentAt: new Date(),
+          lastSentByAdminEmail: claimed.scheduledByAdminEmail,
+          lastSentAt: new Date(),
+        })
+        .where(eq(newslettersTable.id, id));
+
+      await logAudit(cronReq, {
+        action: "newsletter.schedule_sent",
+        targetType: "newsletter",
+        targetId: id,
+        targetLabel: claimed.title,
+        metadata: { sent, failed, customRecipients: Boolean(customEmails && customEmails.length > 0) },
+      });
+
+      logger.info({ newsletterId: id, sent, failed }, "Scheduled newsletter send complete");
+      results.push({ id, status: "sent", sent, failed });
+    } catch (err) {
+      logger.error({ err, newsletterId: id }, "Scheduled newsletter send failed");
+      await db
+        .update(newslettersTable)
+        .set({ scheduledStatus: "failed" })
+        .where(eq(newslettersTable.id, id));
+      await logAudit(cronReq, {
+        action: "newsletter.schedule_failed",
+        targetType: "newsletter",
+        targetId: id,
+        targetLabel: claimed.title,
+        metadata: { error: err instanceof Error ? err.message : String(err) },
+      });
+      results.push({ id, status: "failed" });
+    }
+  }
+
+  res.json({ processed: results.length, results });
 });
 
 // Renders the exact HTML a recipient would get, without sending anything —

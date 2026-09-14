@@ -35,6 +35,10 @@ const ACTION_LABELS: Record<string, string> = {
   "newsletter.restore": "Restored newsletter from trash",
   "newsletter.delete_permanent": "Permanently deleted newsletter",
   "newsletter.send": "Sent newsletter",
+  "newsletter.schedule": "Scheduled newsletter",
+  "newsletter.schedule_cancel": "Cancelled scheduled newsletter",
+  "newsletter.schedule_sent": "Sent scheduled newsletter",
+  "newsletter.schedule_failed": "Scheduled newsletter send failed",
 };
 
 const TARGET_TYPES: { value: string; label: string }[] = [
@@ -45,8 +49,15 @@ const TARGET_TYPES: { value: string; label: string }[] = [
 ];
 
 function actionVariant(action: string): "default" | "destructive" | "secondary" {
-  if (action.endsWith(".delete") || action === "employee.bulk_delete") return "destructive";
-  if (action.endsWith(".create") || action === "newsletter.send" || action === "theme.activate") return "default";
+  if (action.endsWith(".delete") || action === "employee.bulk_delete" || action === "newsletter.schedule_failed") return "destructive";
+  if (
+    action.endsWith(".create") ||
+    action === "newsletter.send" ||
+    action === "newsletter.schedule_sent" ||
+    action === "theme.activate"
+  ) {
+    return "default";
+  }
   return "secondary";
 }
 
@@ -60,7 +71,12 @@ function detailsFor(entry: AuditLogEntry): string {
     const meta = JSON.parse(entry.metadata) as Record<string, unknown>;
     switch (entry.action) {
       case "newsletter.send":
+      case "newsletter.schedule_sent":
         return `${meta.sent ?? 0} sent, ${meta.failed ?? 0} failed${meta.customRecipients ? " (custom recipients)" : ""}`;
+      case "newsletter.schedule":
+        return `For ${meta.scheduledAt}${meta.customRecipients ? " (custom recipients)" : ""}`;
+      case "newsletter.schedule_failed":
+        return `Error: ${meta.error ?? "unknown"}`;
       case "admin.status_change":
         return meta.isActive ? "Activated" : "Deactivated";
       case "admin.role_change":

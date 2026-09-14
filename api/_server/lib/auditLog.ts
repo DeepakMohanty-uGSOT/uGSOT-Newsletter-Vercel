@@ -40,7 +40,11 @@ export type AuditAction =
   | "newsletter.delete"
   | "newsletter.restore"
   | "newsletter.delete_permanent"
-  | "newsletter.send";
+  | "newsletter.send"
+  | "newsletter.schedule"
+  | "newsletter.schedule_cancel"
+  | "newsletter.schedule_sent"
+  | "newsletter.schedule_failed";
 
 export type AuditTargetType = "theme" | "employee" | "admin" | "newsletter";
 

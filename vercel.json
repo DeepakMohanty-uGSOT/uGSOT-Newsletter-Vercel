@@ -11,5 +11,8 @@
   },
   "env": {
     "NODE_ENV": "production"
-  }
+  },
+  "crons": [
+    { "path": "/api/newsletters/cron/send-scheduled", "schedule": "*/5 * * * *" }
+  ]
 }

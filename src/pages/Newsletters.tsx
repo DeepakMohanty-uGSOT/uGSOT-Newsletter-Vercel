@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import {
   useListNewsletters,
@@ -16,7 +16,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { Trash2, Send, Download, Plus, Loader2, RotateCcw, Search, Users, History, Undo2 } from "lucide-react";
+import { Trash2, Send, Download, Plus, Loader2, RotateCcw, Search, Users, History, Undo2, CalendarClock, X } from "lucide-react";
 import { format } from "date-fns";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -27,6 +27,13 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useUploadNewsletter } from "@/hooks/use-upload";
 import { useListThemes } from "@/lib/themeApi";
 import { useListDeletedNewsletters, useRestoreNewsletter, usePermanentlyDeleteNewsletter, getListDeletedNewslettersQueryKey } from "@/lib/newsletterTrashApi";
+import {
+  useListScheduledNewsletters,
+  useScheduleNewsletter,
+  useCancelScheduledNewsletter,
+  getListScheduledNewslettersQueryKey,
+  type ScheduledNewsletter,
+} from "@/lib/newsletterScheduleApi";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 async function fetchAllFailedEmails(newsletterId: number): Promise<string[]> {
@@ -75,6 +82,42 @@ export default function Newsletters() {
   const [employeePage, setEmployeePage] = useState(1);
   const [isPreparingRetry, setIsPreparingRetry] = useState<number | null>(null);
 
+  // "Send now" vs "Schedule for later" -- shares the same dialog and
+  // recipient-selection UI as the immediate send, since who to send to is
+  // the same question either way.
+  const [sendTiming, setSendTiming] = useState<"now" | "schedule">("now");
+  // Separate date + time fields rather than one combined <input
+  // type="datetime-local">: that single field renders as a set of
+  // click-to-select segments (month/day/year/hour/minute) with no visible
+  // calendar by default in most browsers, which reads as "broken" to
+  // anyone who doesn't already know you have to type digits into it. The
+  // date uses a native <input type="date"> (reliable, real calendar
+  // popup). The time uses three plain dropdowns (hour/minute/AM-PM)
+  // instead of <input type="time"> -- that native control turned out to
+  // be unreliable/unclickable on at least one browser+OS combo we tested
+  // on, and a dropdown built from this app's own Select component can't
+  // have that problem since it's not relying on OS/browser picker UI.
+  const [scheduleDate, setScheduleDate] = useState("");
+  const [scheduleHour, setScheduleHour] = useState(""); // "1".."12"
+  const [scheduleMinute, setScheduleMinute] = useState(""); // "00", "05", ... "55"
+  const [schedulePeriod, setSchedulePeriod] = useState<"AM" | "PM">("AM");
+  const scheduleMutation = useScheduleNewsletter();
+
+  const [scheduledOpen, setScheduledOpen] = useState(false);
+  const [scheduledPage, setScheduledPage] = useState(1);
+  // Kept enabled regardless of dialog state so the main table can show a
+  // "Scheduled for ..." badge on each row without the user having to open
+  // the Scheduled dialog first.
+  const { data: scheduledData, isLoading: isScheduledLoading } = useListScheduledNewsletters(scheduledPage, true);
+  const cancelScheduleMutation = useCancelScheduledNewsletter();
+  const [cancellingScheduleId, setCancellingScheduleId] = useState<number | null>(null);
+
+  const scheduledById = useMemo(() => {
+    const map = new Map<number, ScheduledNewsletter>();
+    (scheduledData?.newsletters ?? []).forEach((nl) => map.set(nl.id, nl));
+    return map;
+  }, [scheduledData]);
+
   const employeeParams = { search: employeeSearch || undefined, page: employeePage, pageSize: 20 };
   const { data: employeesData, isLoading: employeesLoading } = useListEmployees(
     employeeParams,
@@ -106,6 +149,33 @@ export default function Newsletters() {
     setSelectedEmails(new Set());
     setEmployeeSearch("");
     setEmployeePage(1);
+    setSendTiming("now");
+    setScheduleDate("");
+    setScheduleHour("");
+    setScheduleMinute("");
+    setSchedulePeriod("AM");
+  };
+
+  // Earliest date the picker will accept -- a minute from now, matching
+  // the minute of slack the backend allows. Built from local getters (not
+  // toISOString, which is UTC) since this is what a native
+  // <input type="date"> compares against in the user's own timezone.
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+  const minScheduleMoment = new Date(Date.now() + 60_000);
+  const minScheduleDate = `${minScheduleMoment.getFullYear()}-${pad2(minScheduleMoment.getMonth() + 1)}-${pad2(minScheduleMoment.getDate())}`;
+
+  // Hour/minute/AM-PM -> 24-hour "HH:mm", or null if the hour/minute
+  // typed in aren't both valid. Hour and minute are free-typed numbers
+  // (not a fixed list) so any exact minute can be picked, not just 5-min
+  // steps.
+  const scheduleTime24 = (): string | null => {
+    const hourNum = parseInt(scheduleHour, 10);
+    const minuteNum = parseInt(scheduleMinute, 10);
+    if (!scheduleHour || isNaN(hourNum) || hourNum < 1 || hourNum > 12) return null;
+    if (!scheduleMinute || isNaN(minuteNum) || minuteNum < 0 || minuteNum > 59) return null;
+    let hour = hourNum % 12;
+    if (schedulePeriod === "PM") hour += 12;
+    return `${pad2(hour)}:${pad2(minuteNum)}`;
   };
 
   const toggleEmployee = (email: string, checked: boolean) => {
@@ -203,6 +273,41 @@ export default function Newsletters() {
 
     const emails = sendMode === "selected" ? Array.from(selectedEmails) : undefined;
 
+    if (sendTiming === "schedule") {
+      const time24 = scheduleTime24();
+      if (!scheduleDate || !time24) {
+        toast({ variant: "destructive", title: "Pick a date, and an hour and minute" });
+        return;
+      }
+      // Parsed as local time (no "Z"/offset suffix), matching what the
+      // date/time pickers show the user.
+      const scheduledAt = new Date(`${scheduleDate}T${time24}:00`);
+      if (isNaN(scheduledAt.getTime()) || scheduledAt.getTime() < Date.now()) {
+        toast({ variant: "destructive", title: "Pick a date and time in the future" });
+        return;
+      }
+
+      scheduleMutation.mutate(
+        { id: newsletterToSend, data: { scheduledAt: scheduledAt.toISOString(), emails } },
+        {
+          onSuccess: () => {
+            toast({
+              title: "Newsletter scheduled",
+              description: `Will send on ${format(scheduledAt, "MMM d, yyyy 'at' HH:mm")}.`,
+            });
+            setSendConfirmOpen(false);
+            resetSendDialog();
+            queryClient.invalidateQueries({ queryKey: getListScheduledNewslettersQueryKey(scheduledPage) });
+            queryClient.invalidateQueries({ queryKey: getListNewslettersQueryKey() });
+          },
+          onError: () => {
+            toast({ variant: "destructive", title: "Failed to schedule newsletter" });
+          },
+        }
+      );
+      return;
+    }
+
     sendMutation.mutate({ id: newsletterToSend, data: emails ? { emails } : undefined }, {
       onSuccess: (result) => {
         toast({
@@ -221,6 +326,20 @@ export default function Newsletters() {
         setSendConfirmOpen(false);
       }
     });
+  };
+
+  const handleCancelSchedule = async (id: number) => {
+    setCancellingScheduleId(id);
+    try {
+      await cancelScheduleMutation.mutateAsync(id);
+      toast({ title: "Scheduled send cancelled" });
+      queryClient.invalidateQueries({ queryKey: getListScheduledNewslettersQueryKey(scheduledPage) });
+      queryClient.invalidateQueries({ queryKey: getListNewslettersQueryKey() });
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Failed to cancel scheduled send", description: err?.message });
+    } finally {
+      setCancellingScheduleId(null);
+    }
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
@@ -264,6 +383,16 @@ export default function Newsletters() {
         </div>
 
         <div className="flex gap-2">
+          <Button variant="outline" onClick={() => setScheduledOpen(true)}>
+            <CalendarClock className="mr-2 h-4 w-4" />
+            Scheduled
+            {scheduledData && scheduledData.total > 0 ? (
+              <span className="ml-2 bg-primary text-primary-foreground rounded-full px-1.5 py-0.5 text-xs leading-none">
+                {scheduledData.total}
+              </span>
+            ) : null}
+          </Button>
+
           <Button variant="outline" onClick={() => setTrashOpen(true)}>
             <History className="mr-2 h-4 w-4" />
             Recently Deleted
@@ -404,6 +533,27 @@ export default function Newsletters() {
                     </TableCell>
                     <TableCell className="text-right pr-6">
                       <div className="flex items-center justify-end gap-2">
+                        {scheduledById.has(newsletter.id) ? (
+                          <div className="flex items-center gap-1.5 bg-secondary rounded-md px-2 py-1 text-xs">
+                            <CalendarClock className="h-3.5 w-3.5 text-muted-foreground" />
+                            <span>
+                              Scheduled {format(new Date(scheduledById.get(newsletter.id)!.scheduledAt), "MMM d, HH:mm")}
+                            </span>
+                            <button
+                              type="button"
+                              className="text-muted-foreground hover:text-destructive"
+                              title="Cancel scheduled send"
+                              onClick={() => handleCancelSchedule(newsletter.id)}
+                              disabled={cancellingScheduleId === newsletter.id}
+                            >
+                              {cancellingScheduleId === newsletter.id ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <X className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+                        ) : null}
                         <Button
                           variant="outline"
                           size="sm"
@@ -622,9 +772,66 @@ export default function Newsletters() {
           <DialogHeader>
             <DialogTitle>Send Newsletter</DialogTitle>
             <DialogDescription>
-              Choose who should receive this newsletter.
+              Choose who should receive this newsletter, and whether to send it now or schedule it for later.
             </DialogDescription>
           </DialogHeader>
+
+          <Tabs value={sendTiming} onValueChange={(v) => setSendTiming(v as "now" | "schedule")}>
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="now">Send Now</TabsTrigger>
+              <TabsTrigger value="schedule">Schedule for Later</TabsTrigger>
+            </TabsList>
+            <TabsContent value="schedule" className="pt-3 space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="scheduleDate">Date</Label>
+                <Input
+                  id="scheduleDate"
+                  type="date"
+                  min={minScheduleDate}
+                  value={scheduleDate}
+                  onChange={(e) => setScheduleDate(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label>Time</Label>
+                <div className="grid grid-cols-3 gap-2">
+                  <Input
+                    aria-label="Hour"
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    max={12}
+                    placeholder="HH"
+                    value={scheduleHour}
+                    onChange={(e) => setScheduleHour(e.target.value)}
+                  />
+                  <Input
+                    aria-label="Minute"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    max={59}
+                    placeholder="MM"
+                    value={scheduleMinute}
+                    onChange={(e) => setScheduleMinute(e.target.value)}
+                  />
+                  <Select value={schedulePeriod} onValueChange={(v) => setSchedulePeriod(v as "AM" | "PM")}>
+                    <SelectTrigger aria-label="AM or PM">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="AM">AM</SelectItem>
+                      <SelectItem value="PM">PM</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Sent automatically at this date and time. You can cancel it any time before then from the
+                Scheduled list.
+              </p>
+            </TabsContent>
+          </Tabs>
 
           <Tabs value={sendMode} onValueChange={(v) => setSendMode(v as "all" | "selected")}>
             <TabsList className="grid w-full grid-cols-2">
@@ -725,19 +932,104 @@ export default function Newsletters() {
             <Button variant="outline" onClick={() => setSendConfirmOpen(false)}>Cancel</Button>
             <Button
               onClick={handleSend}
-              disabled={sendMutation.isPending || (sendMode === "selected" && selectedEmails.size === 0)}
+              disabled={
+                sendMutation.isPending ||
+                scheduleMutation.isPending ||
+                (sendMode === "selected" && selectedEmails.size === 0) ||
+                (sendTiming === "schedule" && (!scheduleDate || !scheduleHour || !scheduleMinute))
+              }
             >
-              {sendMutation.isPending ? (
+              {sendMutation.isPending || scheduleMutation.isPending ? (
                 <>
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                  Sending...
+                  {sendTiming === "schedule" ? "Scheduling..." : "Sending..."}
                 </>
+              ) : sendTiming === "schedule" ? (
+                sendMode === "all" ? "Schedule for All" : `Schedule for ${selectedEmails.size} Selected`
               ) : sendMode === "all" ? (
                 "Send to All"
               ) : (
                 `Send to ${selectedEmails.size} Selected`
               )}
             </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={scheduledOpen} onOpenChange={(open) => { setScheduledOpen(open); if (!open) setScheduledPage(1); }}>
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Scheduled Newsletters</DialogTitle>
+            <DialogDescription>
+              Newsletters queued to send automatically at a future date and time. Cancel any of them before
+              their scheduled time to stop the send.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="border rounded-md max-h-96 overflow-y-auto divide-y">
+            {isScheduledLoading ? (
+              <div className="p-4 text-sm text-muted-foreground">Loading...</div>
+            ) : !scheduledData?.newsletters?.length ? (
+              <div className="p-8 text-sm text-muted-foreground text-center">Nothing scheduled right now.</div>
+            ) : (
+              scheduledData.newsletters.map((nl) => (
+                <div key={nl.id} className="flex items-center justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">{nl.title}</div>
+                    <div className="text-xs text-muted-foreground truncate">
+                      Sends {format(new Date(nl.scheduledAt), "MMM d, yyyy 'at' HH:mm")}
+                      {nl.scheduledByAdminEmail ? ` · scheduled by ${nl.scheduledByAdminEmail}` : ""}
+                      {" · "}
+                      {nl.recipientCount != null ? `${nl.recipientCount} selected recipient${nl.recipientCount === 1 ? "" : "s"}` : "All employees"}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      onClick={() => handleCancelSchedule(nl.id)}
+                      disabled={cancellingScheduleId === nl.id}
+                    >
+                      {cancellingScheduleId === nl.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin mr-1.5" />
+                      ) : (
+                        <X className="h-3.5 w-3.5 mr-1.5" />
+                      )}
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          {scheduledData && scheduledData.total > scheduledData.pageSize && (
+            <div className="flex items-center justify-between pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={scheduledPage === 1}
+                onClick={() => setScheduledPage((p) => Math.max(1, p - 1))}
+              >
+                Previous
+              </Button>
+              <span className="text-xs text-muted-foreground">
+                Page {scheduledPage} of {Math.ceil(scheduledData.total / scheduledData.pageSize)}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={scheduledPage * scheduledData.pageSize >= scheduledData.total}
+                onClick={() => setScheduledPage((p) => p + 1)}
+              >
+                Next
+              </Button>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setScheduledOpen(false)}>Close</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
