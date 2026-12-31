@@ -8,6 +8,7 @@ import {
   getListEmployeesQueryKey,
   getListNewslettersQueryKey,
   listEmailLogs,
+  type Newsletter,
 } from "@/lib/api-client";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -16,7 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { Trash2, Send, Download, Plus, Loader2, RotateCcw, Search, Users, History, Undo2, CalendarClock, X } from "lucide-react";
+import { Trash2, Send, Download, Plus, Loader2, RotateCcw, Search, Users, History, Undo2, CalendarClock, X, FileText, Pencil } from "lucide-react";
 import { format } from "date-fns";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -24,6 +25,9 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { EditNewsletterDialog } from "@/components/newsletters/EditNewsletterDialog";
+import { PdfViewerDialog } from "@/components/newsletters/PdfViewerDialog";
+import { newsletterPdfUrl } from "@/lib/newsletterEditApi";
 import { useUploadNewsletter } from "@/hooks/use-upload";
 import { useListThemes } from "@/lib/themeApi";
 import { useListDeletedNewsletters, useRestoreNewsletter, usePermanentlyDeleteNewsletter, getListDeletedNewslettersQueryKey } from "@/lib/newsletterTrashApi";
@@ -65,6 +69,9 @@ export default function Newsletters() {
 
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [newsletterToDelete, setNewsletterToDelete] = useState<number | null>(null);
+
+  const [newsletterToEdit, setNewsletterToEdit] = useState<Newsletter | null>(null);
+  const [newsletterToView, setNewsletterToView] = useState<Newsletter | null>(null);
 
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashPage, setTrashPage] = useState(1);
@@ -586,9 +593,31 @@ export default function Newsletters() {
                         <Button
                           variant="ghost"
                           size="icon"
+                          title="View PDF"
+                          aria-label="View PDF"
+                          onClick={() => setNewsletterToView(newsletter)}
+                        >
+                          <FileText className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="Edit"
+                          aria-label="Edit"
+                          onClick={() => setNewsletterToEdit(newsletter)}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
                           asChild
                         >
-                          <a href={`/api/newsletters/${newsletter.id}/pdf`} target="_blank" rel="noopener noreferrer">
+                          <a
+                            href={newsletterPdfUrl(newsletter.id, { download: true })}
+                            title="Download PDF"
+                            aria-label="Download PDF"
+                          >
                             <Download className="h-4 w-4" />
                           </a>
                         </Button>
@@ -635,6 +664,9 @@ export default function Newsletters() {
           )}
         </CardContent>
       </Card>
+
+      <EditNewsletterDialog newsletter={newsletterToEdit} onClose={() => setNewsletterToEdit(null)} />
+      <PdfViewerDialog newsletter={newsletterToView} onClose={() => setNewsletterToView(null)} />
 
       <Dialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
         <DialogContent>

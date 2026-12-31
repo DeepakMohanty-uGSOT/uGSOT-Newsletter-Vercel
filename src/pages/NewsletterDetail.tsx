@@ -7,8 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
-import { ChevronLeft, Download, FileText, BarChart3, Clock, AlertCircle, Eye, Send } from "lucide-react";
+import { ChevronLeft, Download, FileText, BarChart3, Clock, AlertCircle, Eye, Pencil, Send } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { EditNewsletterDialog } from "@/components/newsletters/EditNewsletterDialog";
+import { PdfViewerDialog } from "@/components/newsletters/PdfViewerDialog";
+import { newsletterPdfUrl } from "@/lib/newsletterEditApi";
 import { usePreviewNewsletter } from "@/lib/themeApi";
 import { format } from "date-fns";
 
@@ -17,6 +20,8 @@ export default function NewsletterDetail() {
   const id = parseInt(params.id || "0", 10);
   const [page, setPage] = useState(1);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
+  const [pdfOpen, setPdfOpen] = useState(false);
   const { data: previewData, isLoading: isPreviewLoading } = usePreviewNewsletter(previewOpen ? id : null);
 
   const { data: newsletter, isLoading: isNewsletterLoading } = useGetNewsletter(id, {
@@ -58,48 +63,57 @@ export default function NewsletterDetail() {
   return (
     <AppLayout>
       <div className="mb-6">
-        <Button asChild variant="ghost" className="mb-2 -ml-4 text-muted-foreground hover:text-foreground">
-          <Link href="/newsletters">
-            <ChevronLeft className="mr-2 h-4 w-4" />
-            Back to Newsletters
-          </Link>
-        </Button>
-        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold tracking-tight">{newsletter.title}</h1>
-            <div className="flex items-center gap-3 mt-2 text-sm text-muted-foreground">
-              <span className="bg-secondary text-secondary-foreground px-2.5 py-0.5 rounded-full font-medium">
-                {newsletter.topic}
-              </span>
-              <span className="flex items-center">
-                <Clock className="mr-1 h-3 w-3" />
-                Uploaded {format(new Date(newsletter.uploadedAt), "PPP")}
-              </span>
-              {newsletter.lastSentByAdminEmail && newsletter.lastSentAt && (
-                <span className="flex items-center">
-                  <Send className="mr-1 h-3 w-3" />
-                  Last sent by {newsletter.lastSentByAdminEmail} on {format(new Date(newsletter.lastSentAt), "PPP")}
-                </span>
-              )}
-            </div>
-            {newsletter.description && (
-              <p className="mt-4 max-w-3xl">{newsletter.description}</p>
-            )}
-          </div>
-          <div className="flex gap-2">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <Button asChild variant="ghost" className="-ml-4 text-muted-foreground hover:text-foreground">
+            <Link href="/newsletters">
+              <ChevronLeft className="mr-2 h-4 w-4" />
+              Back to Newsletters
+            </Link>
+          </Button>
+          <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={() => setPreviewOpen(true)}>
-              <Eye className="mr-2 h-4 w-4" />
+              <Eye />
               Preview Email
             </Button>
+            <Button variant="outline" onClick={() => setPdfOpen(true)}>
+              <FileText />
+              View PDF
+            </Button>
             <Button asChild variant="outline">
-              <a href={`/api/newsletters/${newsletter.id}/pdf`} target="_blank" rel="noopener noreferrer">
-                <Download className="mr-2 h-4 w-4" />
+              <a href={newsletterPdfUrl(newsletter.id, { download: true })}>
+                <Download />
                 Download PDF
               </a>
             </Button>
+            <Button onClick={() => setEditOpen(true)}>
+              <Pencil />
+              Edit
+            </Button>
           </div>
         </div>
+        <h1 className="text-3xl font-bold tracking-tight">{newsletter.title}</h1>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-2 text-sm text-muted-foreground">
+          <span className="bg-secondary text-secondary-foreground px-2.5 py-0.5 rounded-full font-medium">
+            {newsletter.topic}
+          </span>
+          <span className="flex items-center">
+            <Clock className="mr-1 h-3 w-3" />
+            Uploaded {format(new Date(newsletter.uploadedAt), "PPP")}
+          </span>
+          {newsletter.lastSentByAdminEmail && newsletter.lastSentAt && (
+            <span className="flex items-center">
+              <Send className="mr-1 h-3 w-3" />
+              Last sent by {newsletter.lastSentByAdminEmail} on {format(new Date(newsletter.lastSentAt), "PPP")}
+            </span>
+          )}
+        </div>
+        {newsletter.description && (
+          <p className="mt-4 max-w-3xl">{newsletter.description}</p>
+        )}
       </div>
+
+      <EditNewsletterDialog newsletter={editOpen ? newsletter : null} onClose={() => setEditOpen(false)} />
+      <PdfViewerDialog newsletter={pdfOpen ? newsletter : null} onClose={() => setPdfOpen(false)} />
 
       <Dialog open={previewOpen} onOpenChange={setPreviewOpen}>
         <DialogContent className="max-w-3xl max-h-[85vh] overflow-hidden flex flex-col">
