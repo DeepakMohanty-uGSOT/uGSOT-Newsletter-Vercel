@@ -1060,8 +1060,8 @@ router.post("/newsletters/:id/send", requireAuth, async (req, res): Promise<void
 //
 // Lets an admin or super-admin pick a future date/time instead of sending
 // right away. The actual send happens later, out-of-band, when the cron
-// endpoint below (POST /newsletters/cron/send-scheduled) is invoked by
-// Vercel Cron (see vercel.json) and finds this newsletter is now due.
+// endpoint below (POST /newsletters/cron/send-scheduled) is invoked by an
+// external scheduler (see .env.example) and finds this newsletter is now due.
 
 // Schedules (or re-schedules) a send for a future date/time. Both admin and
 // super-admin roles can call this -- requireAuth doesn't distinguish role,
@@ -1142,16 +1142,15 @@ router.post("/newsletters/:id/schedule/cancel", requireAuth, async (req, res): P
   res.json({ message: "Scheduled send cancelled" });
 });
 
-// Invoked by Vercel Cron (see the "crons" entry in vercel.json) on a fixed
-// schedule. Finds every newsletter whose scheduled send is now due, claims
+// Meant to be invoked by an external scheduler (see .env.example) every few
+// minutes. Finds every newsletter whose scheduled send is now due, claims
 // each one atomically (UPDATE ... WHERE scheduled_status = 'pending', so a
 // second concurrent invocation can't double-send it), and sends it exactly
 // like the immediate-send endpoint does.
 //
-// Protected by CRON_SECRET rather than requireAuth, since Vercel Cron calls
-// this with no admin session -- it automatically sends
-// "Authorization: Bearer $CRON_SECRET" when that env var is configured on
-// the project. If CRON_SECRET isn't set, the endpoint is left open (so it
+// Protected by CRON_SECRET rather than requireAuth, since a scheduler has no
+// admin session -- it must send "Authorization: Bearer $CRON_SECRET".
+// If CRON_SECRET isn't set, the endpoint is left open (so it
 // still works in local/dev setups that haven't configured it), but you
 // should set CRON_SECRET in production so this can't be triggered by
 // anyone who finds the URL.
