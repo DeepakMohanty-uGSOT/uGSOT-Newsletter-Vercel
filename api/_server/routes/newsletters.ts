@@ -47,6 +47,17 @@ async function uploadPdfToStorage(buffer: Buffer, originalName: string): Promise
   return storagePath;
 }
 
+// Best-effort: supabase-js reports storage failures via `error` rather than
+// throwing, and a leftover file is never worth failing the request over.
+async function removePdfFromStorage(storagePath: string, newsletterId: number): Promise<void> {
+  try {
+    const { error } = await supabase.storage.from(SUPABASE_STORAGE_BUCKET).remove([normalizeStoragePath(storagePath)]);
+    if (error) throw error;
+  } catch (err) {
+    logger.warn({ err, newsletterId }, "Failed to remove PDF from storage");
+  }
+}
+
 async function downloadPdfBuffer(storagePath: string): Promise<Buffer> {
   const normalized = normalizeStoragePath(storagePath);
   logger.info({ storagePath: normalized, bucket: SUPABASE_STORAGE_BUCKET }, "Downloading PDF from Supabase");
@@ -832,6 +843,108 @@ router.get("/newsletters/:id", requireAuth, async (req, res): Promise<void> => {
   res.json(row);
 });
 
+// Edits an already-uploaded newsletter. Every field is optional -- only what's
+// actually sent (and actually different) is changed. Sent as multipart rather
+// than JSON so the PDF can be swapped in the same request.
+//
+// Emails that already went out are unaffected; the new details are used by
+// Preview, by later sends/resends, and by a send that's still scheduled.
+router.patch("/newsletters/:id", requireAuth, upload.single("pdf"), async (req, res): Promise<void> => {
+  const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
+  const id = parseInt(raw, 10);
+  if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
+
+  const { title, topic, description, themeId: themeIdRaw } = (req.body ?? {}) as Record<string, string | undefined>;
+
+  if ((title !== undefined && !title.trim()) || (topic !== undefined && !topic.trim())) {
+    res.status(400).json({ error: "Title and topic can't be empty" });
+    return;
+  }
+  if (req.file && req.file.mimetype !== "application/pdf") {
+    res.status(400).json({ error: "Only PDF files are allowed" });
+    return;
+  }
+
+  const [existing] = await db
+    .select()
+    .from(newslettersTable)
+    .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)));
+  if (!existing) { res.status(404).json({ error: "Newsletter not found" }); return; }
+
+  const updates: Partial<typeof newslettersTable.$inferInsert> = {};
+  const changed: string[] = [];
+
+  if (title !== undefined && title.trim() !== existing.title) {
+    updates.title = title.trim();
+    changed.push("title");
+  }
+  if (topic !== undefined && topic.trim() !== existing.topic) {
+    updates.topic = topic.trim();
+    changed.push("topic");
+  }
+  if (description !== undefined && (description.trim() || null) !== existing.description) {
+    updates.description = description.trim() || null;
+    changed.push("description");
+  }
+  if (themeIdRaw) {
+    // Only an explicit theme choice replaces the frozen snapshot -- editing
+    // just the title must not change how the email looks (see
+    // getEffectiveTheme). Picking the theme it already uses is meaningful
+    // too: it re-freezes that theme as it looks today.
+    const themeId = parseInt(themeIdRaw, 10);
+    const [theme] = isNaN(themeId)
+      ? []
+      : await db.select().from(themesTable).where(eq(themesTable.id, themeId));
+    if (!theme) { res.status(400).json({ error: "That theme no longer exists" }); return; }
+    updates.themeId = theme.id;
+    updates.themeSnapshot = JSON.stringify(theme);
+    changed.push("theme");
+  }
+  if (req.file) {
+    try {
+      updates.pdfUrl = await uploadPdfToStorage(req.file.buffer, req.file.originalname);
+    } catch (err) {
+      req.log.error({ err }, "Failed to upload replacement PDF");
+      res.status(500).json({ error: "Failed to upload PDF" });
+      return;
+    }
+    changed.push("PDF");
+  }
+
+  if (changed.length === 0) {
+    res.json({ message: "No changes to save", changed });
+    return;
+  }
+
+  let updated: typeof existing | undefined;
+  try {
+    [updated] = await db
+      .update(newslettersTable)
+      .set(updates)
+      .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)))
+      .returning();
+  } finally {
+    // The save didn't go through, so nothing references the file we just
+    // uploaded -- don't leave it orphaned in storage.
+    if (!updated && updates.pdfUrl) await removePdfFromStorage(updates.pdfUrl, id);
+  }
+  if (!updated) { res.status(404).json({ error: "Newsletter not found" }); return; }
+
+  // Only once the row points at the new file is the old one safe to remove.
+  if (updates.pdfUrl) await removePdfFromStorage(existing.pdfUrl, id);
+
+  req.log.info({ newsletterId: id, changed }, "Newsletter updated");
+  await logAudit(req, {
+    action: "newsletter.update",
+    targetType: "newsletter",
+    targetId: id,
+    targetLabel: updated.title,
+    metadata: { changed, ...(updates.title ? { previousTitle: existing.title } : {}) },
+  });
+
+  res.json({ message: "Newsletter updated", changed });
+});
+
 // Soft delete -- moves the newsletter to "Recently Deleted" instead of
 // removing it immediately. The PDF is left in Supabase storage untouched
 // so restoring it later (or a scheduled/queued send referencing it) still
@@ -947,8 +1060,8 @@ router.post("/newsletters/:id/send", requireAuth, async (req, res): Promise<void
 //
 // Lets an admin or super-admin pick a future date/time instead of sending
 // right away. The actual send happens later, out-of-band, when the cron
-// endpoint below (POST /newsletters/cron/send-scheduled) is invoked by
-// Vercel Cron (see vercel.json) and finds this newsletter is now due.
+// endpoint below (POST /newsletters/cron/send-scheduled) is invoked by an
+// external scheduler (see .env.example) and finds this newsletter is now due.
 
 // Schedules (or re-schedules) a send for a future date/time. Both admin and
 // super-admin roles can call this -- requireAuth doesn't distinguish role,
@@ -1029,16 +1142,15 @@ router.post("/newsletters/:id/schedule/cancel", requireAuth, async (req, res): P
   res.json({ message: "Scheduled send cancelled" });
 });
 
-// Invoked by Vercel Cron (see the "crons" entry in vercel.json) on a fixed
-// schedule. Finds every newsletter whose scheduled send is now due, claims
+// Meant to be invoked by an external scheduler (see .env.example) every few
+// minutes. Finds every newsletter whose scheduled send is now due, claims
 // each one atomically (UPDATE ... WHERE scheduled_status = 'pending', so a
 // second concurrent invocation can't double-send it), and sends it exactly
 // like the immediate-send endpoint does.
 //
-// Protected by CRON_SECRET rather than requireAuth, since Vercel Cron calls
-// this with no admin session -- it automatically sends
-// "Authorization: Bearer $CRON_SECRET" when that env var is configured on
-// the project. If CRON_SECRET isn't set, the endpoint is left open (so it
+// Protected by CRON_SECRET rather than requireAuth, since a scheduler has no
+// admin session -- it must send "Authorization: Bearer $CRON_SECRET".
+// If CRON_SECRET isn't set, the endpoint is left open (so it
 // still works in local/dev setups that haven't configured it), but you
 // should set CRON_SECRET in production so this can't be triggered by
 // anyone who finds the URL.
@@ -1162,6 +1274,9 @@ router.get("/newsletters/:id/preview", requireAuth, async (req, res): Promise<vo
   res.json({ html });
 });
 
+// Redirects to a short-lived signed URL. By default the PDF is served inline
+// (used by the in-app viewer); ?download=1 makes the browser save it instead,
+// named after the newsletter.
 router.get("/newsletters/:id/pdf", requireAuth, async (req, res): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const id = parseInt(raw, 10);
@@ -1172,15 +1287,19 @@ router.get("/newsletters/:id/pdf", requireAuth, async (req, res): Promise<void> 
 
   try {
     const storagePath = normalizeStoragePath(newsletter.pdfUrl);
+    const safeTitle = newsletter.title.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+    const downloadName = req.query.download === "1" ? `${safeTitle || "newsletter"}.pdf` : null;
     const { data, error } = await supabase.storage
       .from(SUPABASE_STORAGE_BUCKET)
-      .createSignedUrl(storagePath, 60 * 10);
+      .createSignedUrl(storagePath, 60 * 10, downloadName ? { download: downloadName } : undefined);
 
     if (error || !data?.signedUrl) {
       req.log.error({ error }, "Failed to create signed URL");
       res.status(500).json({ error: "Failed to download PDF" });
       return;
     }
+    // The target changes when the PDF is replaced, and expires regardless.
+    res.set("Cache-Control", "no-store");
     res.redirect(data.signedUrl);
   } catch (err) {
     req.log.error({ err }, "Failed to stream PDF");

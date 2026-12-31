@@ -31,6 +31,7 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.reset_password": "Reset admin password",
   "admin.delete": "Deleted admin",
   "newsletter.upload": "Uploaded newsletter",
+  "newsletter.update": "Edited newsletter",
   "newsletter.delete": "Moved newsletter to trash",
   "newsletter.restore": "Restored newsletter from trash",
   "newsletter.delete_permanent": "Permanently deleted newsletter",
@@ -70,6 +71,8 @@ function detailsFor(entry: AuditLogEntry): string {
   try {
     const meta = JSON.parse(entry.metadata) as Record<string, unknown>;
     switch (entry.action) {
+      case "newsletter.update":
+        return `Changed ${(meta.changed as string[]).join(", ")}${meta.previousTitle ? ` (was "${meta.previousTitle}")` : ""}`;
       case "newsletter.send":
       case "newsletter.schedule_sent":
         return `${meta.sent ?? 0} sent, ${meta.failed ?? 0} failed${meta.customRecipients ? " (custom recipients)" : ""}`;
