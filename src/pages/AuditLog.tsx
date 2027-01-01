@@ -30,6 +30,7 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.role_change": "Changed admin role",
   "admin.reset_password": "Reset admin password",
   "admin.delete": "Deleted admin",
+  "admin.login_failed": "Failed login",
   "newsletter.upload": "Uploaded newsletter",
   "newsletter.update": "Edited newsletter",
   "newsletter.delete": "Moved newsletter to trash",
@@ -50,7 +51,7 @@ const TARGET_TYPES: { value: string; label: string }[] = [
 ];
 
 function actionVariant(action: string): "default" | "destructive" | "secondary" {
-  if (action.endsWith(".delete") || action === "employee.bulk_delete" || action === "newsletter.schedule_failed") return "destructive";
+  if (action.endsWith(".delete") || action === "employee.bulk_delete" || action === "newsletter.schedule_failed" || action === "admin.login_failed") return "destructive";
   if (
     action.endsWith(".create") ||
     action === "newsletter.send" ||
@@ -75,7 +76,11 @@ function detailsFor(entry: AuditLogEntry): string {
         return `Changed ${(meta.changed as string[]).join(", ")}${meta.previousTitle ? ` (was "${meta.previousTitle}")` : ""}`;
       case "newsletter.send":
       case "newsletter.schedule_sent":
-        return `${meta.sent ?? 0} sent, ${meta.failed ?? 0} failed${meta.customRecipients ? " (custom recipients)" : ""}`;
+        return `${meta.sent ?? 0} sent, ${meta.failed ?? 0} failed${meta.skipped ? `, ${meta.skipped} skipped` : ""}${meta.customRecipients ? " (custom recipients)" : ""}`;
+      case "employee.bulk_import":
+        return `Replaced ${meta.replaced} with ${meta.added} (${meta.skipped} duplicate, ${meta.invalid} invalid)`;
+      case "admin.login_failed":
+        return `From ${meta.ip}`;
       case "newsletter.schedule":
         return `For ${meta.scheduledAt}${meta.customRecipients ? " (custom recipients)" : ""}`;
       case "newsletter.schedule_failed":

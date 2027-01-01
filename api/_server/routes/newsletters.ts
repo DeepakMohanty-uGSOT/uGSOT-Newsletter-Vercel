@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import multer from "multer";
 import { createClient } from "@supabase/supabase-js";
 import { db, newslettersTable, employeesTable, emailLogsTable, themesTable } from "../../_lib/db/index.js";
-import { eq, count, sql, desc, and, isNull, lt, lte, inArray } from "drizzle-orm";
+import { eq, ne, count, sql, desc, and, isNull, isNotNull, lt, lte, inArray } from "drizzle-orm";
 import { requireAuth } from "../middlewares/requireAuth.js";
 import { logAudit } from "../lib/auditLog.js";
 import { logger } from "../lib/logger.js";
@@ -430,8 +430,9 @@ async function sendNewsletterEmails(
   newsletterId: number,
   newsletter: { title: string; topic: string; description: string | null; pdfUrl: string },
   theme: ThemeLike,
-  customEmails?: string[]
-): Promise<{ sent: number; failed: number }> {
+  options: { customEmails?: string[]; includeAlreadySent?: boolean } = {}
+): Promise<{ sent: number; failed: number; skipped: number }> {
+  const { customEmails, includeAlreadySent = false } = options;
   const RESEND_API_KEY = process.env.RESEND_API_KEY ?? "";
   const FROM_EMAIL = process.env.FROM_EMAIL ?? "newsletter@ugsot.com";
 
@@ -459,6 +460,22 @@ async function sendNewsletterEmails(
     recipients = await db.select().from(employeesTable).where(isNull(employeesTable.deletedAt));
   }
 
+  // Nobody gets the same newsletter twice unless that was asked for. Checked
+  // here, not just in the UI, so it also covers a retry after a timeout, a
+  // second admin sending the same issue, and scheduled sends.
+  let skipped = 0;
+  if (!includeAlreadySent) {
+    const alreadySent = await db
+      .selectDistinct({ email: emailLogsTable.employeeEmail })
+      .from(emailLogsTable)
+      .where(and(eq(emailLogsTable.newsletterId, newsletterId), eq(emailLogsTable.deliveryStatus, "sent")));
+    const alreadySentEmails = new Set(alreadySent.map((row) => row.email.toLowerCase()));
+    const remaining = recipients.filter((r) => !alreadySentEmails.has(r.employeeEmail.trim().toLowerCase()));
+    skipped = recipients.length - remaining.length;
+    recipients = remaining;
+  }
+  if (recipients.length === 0) return { sent: 0, failed: 0, skipped };
+
   let sent = 0;
   let failed = 0;
 
@@ -472,7 +489,7 @@ async function sendNewsletterEmails(
         deliveryStatus: "sent" as const,
       }))
     );
-    return { sent: recipients.length, failed: 0 };
+    return { sent: recipients.length, failed: 0, skipped };
   }
 
   // -----------------------------------------------------------------------
@@ -595,7 +612,7 @@ async function sendNewsletterEmails(
     await Promise.all(batch.map((recipient) => sendOne(recipient)));
   }
 
-  return { sent, failed };
+  return { sent, failed, skipped };
 }
 
 // ---------------------------------------------------------------------------
@@ -707,25 +724,52 @@ router.post("/newsletters/upload", requireAuth, upload.single("pdf"), async (req
 // and the frontend would silently render an empty list instead of the
 // real data. They must stay registered before GET /newsletters/:id.
 
-// Deletes anything that's been sitting in the trash for 30+ days, cleaning
-// up its PDF from Supabase storage first. Called opportunistically at the
-// top of the trash listing endpoint rather than on a schedule, so it needs
-// no cron infrastructure.
+// In "Recently Deleted", i.e. deleted but still restorable. An empty pdfUrl
+// means it has since been permanently deleted -- see purgeNewsletter.
+const isInTrash = and(isNotNull(newslettersTable.deletedAt), ne(newslettersTable.pdfUrl, ""));
+
+// Permanently deletes a trashed newsletter and its PDF. Email logs are kept
+// forever and reference the newsletter they were for, so one that was ever
+// sent can't lose its row: its content is cleared and only the title/topic
+// stay behind, which is what the logs display.
+async function purgeNewsletter(newsletter: { id: number; pdfUrl: string }): Promise<void> {
+  const [anyLog] = await db
+    .select({ id: emailLogsTable.id })
+    .from(emailLogsTable)
+    .where(eq(emailLogsTable.newsletterId, newsletter.id))
+    .limit(1);
+
+  const stillInTrash = and(eq(newslettersTable.id, newsletter.id), isInTrash);
+  const purged = anyLog
+    ? await db
+        .update(newslettersTable)
+        .set({ pdfUrl: "", description: null, themeSnapshot: null })
+        .where(stillInTrash)
+        .returning({ id: newslettersTable.id })
+    : await db.delete(newslettersTable).where(stillInTrash).returning({ id: newslettersTable.id });
+
+  // Only after the database agreed, so a failure can't cost a PDF whose
+  // newsletter is still around.
+  if (purged.length > 0) await removePdfFromStorage(newsletter.pdfUrl, newsletter.id);
+}
+
+// Purges anything that's been sitting in the trash for 30+ days. Called
+// opportunistically at the top of the trash listing endpoint rather than on
+// a schedule, so it needs no cron infrastructure.
 async function purgeExpiredDeletedNewsletters(): Promise<void> {
   const cutoff = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
   const expired = await db
     .select({ id: newslettersTable.id, pdfUrl: newslettersTable.pdfUrl })
     .from(newslettersTable)
-    .where(and(sql`${newslettersTable.deletedAt} IS NOT NULL`, lt(newslettersTable.deletedAt, cutoff)));
+    .where(and(isInTrash, lt(newslettersTable.deletedAt, cutoff)));
 
   for (const nl of expired) {
     try {
-      const storagePath = normalizeStoragePath(nl.pdfUrl);
-      await supabase.storage.from(SUPABASE_STORAGE_BUCKET).remove([storagePath]);
+      await purgeNewsletter(nl);
     } catch (err) {
-      logger.warn({ err, newsletterId: nl.id }, "Failed to remove PDF from storage while purging expired trash");
+      // One bad row shouldn't make the whole trash unviewable.
+      logger.error({ err, newsletterId: nl.id }, "Failed to purge expired newsletter");
     }
-    await db.delete(newslettersTable).where(eq(newslettersTable.id, nl.id));
   }
 }
 
@@ -740,7 +784,7 @@ router.get("/newsletters/deleted", requireAuth, async (req, res): Promise<void> 
     const size = Math.min(100, Math.max(1, parseInt(pageSize, 10) || 20));
     const offset = (pageNum - 1) * size;
 
-    const whereClause = sql`${newslettersTable.deletedAt} IS NOT NULL`;
+    const whereClause = isInTrash;
 
     const [newsletters, [{ count: total }]] = await Promise.all([
       db
@@ -776,7 +820,7 @@ router.get("/newsletters/scheduled", requireAuth, async (req, res): Promise<void
     const size = Math.min(100, Math.max(1, parseInt(pageSize, 10) || 20));
     const offset = (pageNum - 1) * size;
 
-    const whereClause = eq(newslettersTable.scheduledStatus, "pending");
+    const whereClause = and(eq(newslettersTable.scheduledStatus, "pending"), isNull(newslettersTable.deletedAt));
 
     const [newsletters, [{ count: total }]] = await Promise.all([
       db
@@ -973,16 +1017,25 @@ router.post("/newsletters/:id/restore", requireAuth, async (req, res): Promise<v
   const id = parseInt(raw, 10);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
+  // A schedule doesn't survive the trash: its time may have passed by now, and
+  // restoring must never be what makes emails go out. Cancelled before the
+  // restore, while the scheduler still ignores this newsletter.
+  const cancelledSchedules = await db
+    .update(newslettersTable)
+    .set({ scheduledStatus: "cancelled", scheduledAt: null, scheduledRecipients: null })
+    .where(and(eq(newslettersTable.id, id), isInTrash, eq(newslettersTable.scheduledStatus, "pending")))
+    .returning({ id: newslettersTable.id });
+
   const [restored] = await db
     .update(newslettersTable)
     .set({ deletedAt: null, deletedByAdminEmail: null })
-    .where(and(eq(newslettersTable.id, id), sql`${newslettersTable.deletedAt} IS NOT NULL`))
+    .where(and(eq(newslettersTable.id, id), isInTrash))
     .returning();
   if (!restored) { res.status(404).json({ error: "Newsletter not found in Recently Deleted" }); return; }
 
   await logAudit(req, { action: "newsletter.restore", targetType: "newsletter", targetId: id, targetLabel: restored.title });
 
-  res.json({ message: "Newsletter restored" });
+  res.json({ message: "Newsletter restored", scheduleCancelled: cancelledSchedules.length > 0 });
 });
 
 // Immediately and permanently deletes a newsletter -- only allowed while
@@ -993,22 +1046,18 @@ router.delete("/newsletters/:id/permanent", requireAuth, async (req, res): Promi
   const id = parseInt(raw, 10);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
-  const [existing] = await db.select().from(newslettersTable).where(eq(newslettersTable.id, id));
+  const [existing] = await db
+    .select()
+    .from(newslettersTable)
+    .where(and(eq(newslettersTable.id, id), ne(newslettersTable.pdfUrl, "")));
   if (!existing) { res.status(404).json({ error: "Newsletter not found" }); return; }
   if (!existing.deletedAt) {
     res.status(409).json({ error: "Move this newsletter to Recently Deleted before permanently deleting it" });
     return;
   }
 
-  await db.delete(newslettersTable).where(eq(newslettersTable.id, id));
+  await purgeNewsletter(existing);
   await logAudit(req, { action: "newsletter.delete_permanent", targetType: "newsletter", targetId: id, targetLabel: existing.title });
-
-  try {
-    const storagePath = normalizeStoragePath(existing.pdfUrl);
-    await supabase.storage.from(SUPABASE_STORAGE_BUCKET).remove([storagePath]);
-  } catch (err) {
-    req.log.warn({ err }, "Failed to remove PDF from Supabase storage");
-  }
 
   res.json({ message: "Newsletter permanently deleted" });
 });
@@ -1018,25 +1067,30 @@ router.post("/newsletters/:id/send", requireAuth, async (req, res): Promise<void
   const id = parseInt(raw, 10);
   if (isNaN(id)) { res.status(400).json({ error: "Invalid ID" }); return; }
 
-  const [newsletter] = await db.select().from(newslettersTable).where(eq(newslettersTable.id, id));
+  const [newsletter] = await db
+    .select()
+    .from(newslettersTable)
+    .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)));
   if (!newsletter) { res.status(404).json({ error: "Newsletter not found" }); return; }
 
-  const { emails } = (req.body ?? {}) as { emails?: string[] };
+  const { emails, includeAlreadySent } = (req.body ?? {}) as { emails?: string[]; includeAlreadySent?: boolean };
   const cleanEmails = emails?.filter((e) => typeof e === "string" && e.trim().length > 0);
 
-  let total: number;
-  if (cleanEmails && cleanEmails.length > 0) {
-    total = cleanEmails.length;
-    req.log.info({ newsletterId: id, customEmails: total }, "Starting newsletter send to custom recipients");
-  } else {
-    const [{ count: empCount }] = await db.select({ count: count() }).from(employeesTable);
-    total = Number(empCount);
-    req.log.info({ newsletterId: id, employees: total }, "Starting newsletter send to all employees");
-  }
+  req.log.info({ newsletterId: id, customEmails: cleanEmails?.length ?? 0 }, "Starting newsletter send");
 
   const theme = await getEffectiveTheme(newsletter);
-  const { sent, failed } = await sendNewsletterEmails(id, newsletter, theme, cleanEmails);
-  req.log.info({ newsletterId: id, sent, failed }, "Newsletter send complete");
+  const { sent, failed, skipped } = await sendNewsletterEmails(id, newsletter, theme, {
+    customEmails: cleanEmails,
+    includeAlreadySent: includeAlreadySent === true,
+  });
+  const total = sent + failed;
+  req.log.info({ newsletterId: id, sent, failed, skipped }, "Newsletter send complete");
+
+  // Everyone already had it: nothing went out, so don't record a send.
+  if (total === 0) {
+    res.json({ sent, failed, total, skipped });
+    return;
+  }
 
   const senderEmail = (req as { adminEmail?: string }).adminEmail ?? null;
   await db
@@ -1048,10 +1102,10 @@ router.post("/newsletters/:id/send", requireAuth, async (req, res): Promise<void
     targetType: "newsletter",
     targetId: id,
     targetLabel: newsletter.title,
-    metadata: { sent, failed, total, customRecipients: Boolean(cleanEmails && cleanEmails.length > 0) },
+    metadata: { sent, failed, total, skipped, customRecipients: Boolean(cleanEmails && cleanEmails.length > 0) },
   });
 
-  res.json({ sent, failed, total });
+  res.json({ sent, failed, total, skipped });
 });
 
 // ---------------------------------------------------------------------------
@@ -1217,7 +1271,7 @@ router.post("/newsletters/cron/send-scheduled", async (req, res): Promise<void> 
       }
 
       const theme = await getEffectiveTheme(claimed);
-      const { sent, failed } = await sendNewsletterEmails(id, claimed, theme, customEmails);
+      const { sent, failed, skipped } = await sendNewsletterEmails(id, claimed, theme, { customEmails });
 
       await db
         .update(newslettersTable)
@@ -1234,7 +1288,7 @@ router.post("/newsletters/cron/send-scheduled", async (req, res): Promise<void> 
         targetType: "newsletter",
         targetId: id,
         targetLabel: claimed.title,
-        metadata: { sent, failed, customRecipients: Boolean(customEmails && customEmails.length > 0) },
+        metadata: { sent, failed, skipped, customRecipients: Boolean(customEmails && customEmails.length > 0) },
       });
 
       logger.info({ newsletterId: id, sent, failed }, "Scheduled newsletter send complete");

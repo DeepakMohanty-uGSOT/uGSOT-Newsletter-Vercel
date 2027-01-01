@@ -1,10 +1,11 @@
 import { Router, type IRouter } from "express";
 import bcrypt from "bcryptjs";
-import { eq } from "drizzle-orm";
-import { db, adminsTable } from "../../_lib/db/index.js";
-import { signAuthToken, verifyAuthToken } from "../lib/authToken.js";
+import { and, count, eq, gt, sql } from "drizzle-orm";
+import { db, adminsTable, auditLogsTable } from "../../_lib/db/index.js";
+import { isTokenCurrent, signAuthToken, verifyAuthToken } from "../lib/authToken.js";
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_MAX_AGE_MS, authCookieOptions } from "../lib/authCookie.js";
 import { requireAuth } from "../middlewares/requireAuth.js";
+import { logAudit } from "../lib/auditLog.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
@@ -44,6 +45,31 @@ async function ensureSuperAdminBootstrapped(): Promise<void> {
   logger.info({ email: ADMIN_EMAIL }, "Bootstrapped initial super admin from environment variables");
 }
 
+// Failed logins are counted from the audit log rather than in memory, because
+// on serverless each request may hit a different instance. The tight limit is
+// per address, so a stranger guessing at an admin's email locks themselves out
+// and not the admin; the looser one catches guesses spread over many addresses.
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const MAX_FAILED_LOGINS_PER_ADDRESS = 10;
+const MAX_FAILED_LOGINS_TOTAL = 100;
+
+async function isLoginBlocked(adminId: number, ip: string): Promise<boolean> {
+  const [failed] = await db
+    .select({
+      total: count(),
+      fromAddress: sql<number>`cast(count(case when ${auditLogsTable.metadata} = ${JSON.stringify({ ip })} then 1 end) as int)`,
+    })
+    .from(auditLogsTable)
+    .where(
+      and(
+        eq(auditLogsTable.action, "admin.login_failed"),
+        eq(auditLogsTable.targetId, String(adminId)),
+        gt(auditLogsTable.createdAt, new Date(Date.now() - LOGIN_WINDOW_MS)),
+      ),
+    );
+  return failed.fromAddress >= MAX_FAILED_LOGINS_PER_ADDRESS || Number(failed.total) >= MAX_FAILED_LOGINS_TOTAL;
+}
+
 router.post("/auth/login", async (req, res): Promise<void> => {
   const { email, password } = req.body as { email?: string; password?: string };
 
@@ -61,8 +87,20 @@ router.post("/auth/login", async (req, res): Promise<void> => {
     return;
   }
 
+  // Vercel sets x-real-ip itself, so callers can't spoof it there.
+  const ip = String(req.headers["x-real-ip"] ?? req.ip ?? "unknown");
+  if (await isLoginBlocked(admin.id, ip)) {
+    res.status(429).json({ error: "Too many failed attempts. Try again in 15 minutes." });
+    return;
+  }
+
   const valid = await bcrypt.compare(password, admin.passwordHash);
   if (!valid) {
+    // No adminEmail: whoever this was hasn't proven they're that admin.
+    await logAudit(
+      { log: req.log },
+      { action: "admin.login_failed", targetType: "admin", targetId: admin.id, targetLabel: admin.email, metadata: { ip } },
+    );
     res.status(401).json({ error: "Invalid credentials" });
     return;
   }
@@ -73,7 +111,7 @@ router.post("/auth/login", async (req, res): Promise<void> => {
     return;
   }
 
-  const token = signAuthToken(admin.email, secret, AUTH_COOKIE_MAX_AGE_MS);
+  const token = signAuthToken(admin, secret, AUTH_COOKIE_MAX_AGE_MS);
   res.cookie(AUTH_COOKIE_NAME, token, authCookieOptions());
   req.log.info({ email: admin.email }, "Admin logged in");
   res.json({
@@ -95,13 +133,13 @@ router.get("/auth/me", async (req, res): Promise<void> => {
   const token = (req.cookies as Record<string, string> | undefined)?.[AUTH_COOKIE_NAME];
   const payload = secret ? verifyAuthToken(token, secret) : null;
 
-  if (!payload) {
+  if (!secret || !payload) {
     res.status(401).json({ error: "Not authenticated" });
     return;
   }
 
   const [admin] = await db.select().from(adminsTable).where(eq(adminsTable.email, payload.email));
-  if (!admin || !admin.isActive) {
+  if (!admin || !admin.isActive || !isTokenCurrent(payload, admin.passwordHash, secret)) {
     res.status(401).json({ error: "Not authenticated" });
     return;
   }
@@ -156,6 +194,13 @@ router.post("/auth/change-password", requireAuth, async (req, res): Promise<void
     .update(adminsTable)
     .set({ passwordHash: newHash, mustChangePassword: false })
     .where(eq(adminsTable.id, admin.id));
+
+  // Every existing session just stopped being valid; keep this one signed in.
+  const secret = process.env.SESSION_SECRET;
+  if (secret) {
+    const token = signAuthToken({ email: admin.email, passwordHash: newHash }, secret, AUTH_COOKIE_MAX_AGE_MS);
+    res.cookie(AUTH_COOKIE_NAME, token, authCookieOptions());
+  }
 
   req.log.info({ email: admin.email }, "Admin changed their password");
   res.json({ message: "Password updated" });
