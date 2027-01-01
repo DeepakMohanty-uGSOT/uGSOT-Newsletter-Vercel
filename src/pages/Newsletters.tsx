@@ -17,7 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { Trash2, Send, Download, Plus, Loader2, RotateCcw, Search, Users, History, Undo2, CalendarClock, X, FileText, Pencil } from "lucide-react";
+import { Trash2, Send, Download, Plus, Loader2, RotateCcw, Search, Users, History, Undo2, CalendarClock, X, FileText, Pencil, AlertTriangle } from "lucide-react";
 import { format } from "date-fns";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -87,7 +87,9 @@ export default function Newsletters() {
   const [selectedEmails, setSelectedEmails] = useState<Set<string>>(new Set());
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [employeePage, setEmployeePage] = useState(1);
+  const [includeAlreadySent, setIncludeAlreadySent] = useState(false);
   const [isPreparingRetry, setIsPreparingRetry] = useState<number | null>(null);
+  const sendTarget = data?.newsletters.find((nl) => nl.id === newsletterToSend);
 
   // "Send now" vs "Schedule for later" -- shares the same dialog and
   // recipient-selection UI as the immediate send, since who to send to is
@@ -154,6 +156,7 @@ export default function Newsletters() {
     setNewsletterToSend(null);
     setSendMode("all");
     setSelectedEmails(new Set());
+    setIncludeAlreadySent(false);
     setEmployeeSearch("");
     setEmployeePage(1);
     setSendTiming("now");
@@ -206,8 +209,11 @@ export default function Newsletters() {
   const handleRestore = async (id: number) => {
     setRestoringId(id);
     try {
-      await restoreMutation.mutateAsync(id);
-      toast({ title: "Newsletter restored" });
+      const { scheduleCancelled } = await restoreMutation.mutateAsync(id);
+      toast({
+        title: "Newsletter restored",
+        description: scheduleCancelled ? "Its scheduled send was cancelled. Schedule it again if you still need it." : undefined,
+      });
       queryClient.invalidateQueries({ queryKey: getListNewslettersQueryKey() });
       queryClient.invalidateQueries({ queryKey: getListDeletedNewslettersQueryKey(trashPage) });
     } catch (err: any) {
@@ -238,6 +244,7 @@ export default function Newsletters() {
         setDeleteConfirmOpen(false);
         setNewsletterToDelete(null);
         queryClient.invalidateQueries({ queryKey: getListNewslettersQueryKey() });
+        queryClient.invalidateQueries({ queryKey: getListScheduledNewslettersQueryKey(scheduledPage) });
       },
       onError: () => {
         toast({
@@ -315,12 +322,19 @@ export default function Newsletters() {
       return;
     }
 
-    sendMutation.mutate({ id: newsletterToSend, data: emails ? { emails } : undefined }, {
+    sendMutation.mutate({ id: newsletterToSend, data: { emails, includeAlreadySent } }, {
       onSuccess: (result) => {
-        toast({
-          title: "Newsletter sending started",
-          description: `Queued: ${result.total} (Sent: ${result.sent}, Failed: ${result.failed})`,
-        });
+        if (result.total === 0 && result.skipped > 0) {
+          toast({
+            title: "No emails sent",
+            description: `Everyone you chose already received this newsletter (${result.skipped} skipped).`,
+          });
+        } else {
+          toast({
+            title: "Newsletter sent",
+            description: `Sent: ${result.sent}, Failed: ${result.failed}${result.skipped ? `, Skipped: ${result.skipped} (already received it)` : ""}`,
+          });
+        }
         setSendConfirmOpen(false);
         resetSendDialog();
         queryClient.invalidateQueries({ queryKey: getListNewslettersQueryKey() });
@@ -674,6 +688,7 @@ export default function Newsletters() {
             <DialogTitle>Delete Newsletter</DialogTitle>
             <DialogDescription>
               This moves the newsletter to Recently Deleted, where it can be restored within 30 days before it's permanently removed.
+              {newsletterToDelete !== null && scheduledById.has(newsletterToDelete) ? " Its scheduled send won't go out." : ""}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -781,7 +796,7 @@ export default function Newsletters() {
           <DialogHeader>
             <DialogTitle>Delete Forever</DialogTitle>
             <DialogDescription>
-              This permanently deletes this newsletter and its PDF. This cannot be undone.
+              This permanently deletes this newsletter and its PDF. This cannot be undone. Email Logs will still show who it was sent to.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -807,6 +822,31 @@ export default function Newsletters() {
               Choose who should receive this newsletter, and whether to send it now or schedule it for later.
             </DialogDescription>
           </DialogHeader>
+
+          {sendTarget?.totalSent ? (
+            <div className="space-y-2.5 rounded-md border border-primary/40 bg-primary/10 p-3 text-sm">
+              <p className="flex gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
+                <span>
+                  <span className="font-medium">This newsletter was already sent</span>
+                  {sendTarget.lastSentAt ? ` on ${format(new Date(sendTarget.lastSentAt), "MMM d, yyyy")}` : ""}
+                  {` (${sendTarget.totalSent} email${sendTarget.totalSent === 1 ? "" : "s"}). `}
+                  {includeAlreadySent && sendTiming === "now"
+                    ? "People who received it will get it again."
+                    : "People who received it will be skipped."}
+                </span>
+              </p>
+              {sendTiming === "now" && (
+                <label className="flex cursor-pointer items-center gap-2 pl-6">
+                  <Checkbox
+                    checked={includeAlreadySent}
+                    onCheckedChange={(checked) => setIncludeAlreadySent(!!checked)}
+                  />
+                  Send it to them again
+                </label>
+              )}
+            </div>
+          ) : null}
 
           <Tabs value={sendTiming} onValueChange={(v) => setSendTiming(v as "now" | "schedule")}>
             <TabsList className="grid w-full grid-cols-2">

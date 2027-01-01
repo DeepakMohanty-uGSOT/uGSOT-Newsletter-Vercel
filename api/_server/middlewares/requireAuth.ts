@@ -5,7 +5,7 @@
 // don't fully resolve, so basic members like `.cookies` / `.status` can go
 // missing even though this file typechecks fine everywhere else. Minimal
 // self-contained shapes avoid depending on that merging succeeding.
-import { verifyAuthToken } from "../lib/authToken.js";
+import { isTokenCurrent, verifyAuthToken } from "../lib/authToken.js";
 import { AUTH_COOKIE_NAME } from "../lib/authCookie.js";
 import { db, adminsTable } from "../../_lib/db/index.js";
 import { eq } from "drizzle-orm";
@@ -49,7 +49,7 @@ export async function requireAuth(req: MinimalRequest, res: MinimalResponse, nex
 
   const [admin] = await db.select().from(adminsTable).where(eq(adminsTable.email, payload.email));
 
-  if (!admin || !admin.isActive) {
+  if (!admin || !admin.isActive || !isTokenCurrent(payload, admin.passwordHash, secret)) {
     res.status(401).json({ error: "Not authenticated" });
     return;
   }

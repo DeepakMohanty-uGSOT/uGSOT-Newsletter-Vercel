@@ -14,6 +14,19 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 export interface AuthTokenPayload {
   email: string;
   exp: number; // epoch ms
+  pw: string; // see passwordFingerprint
+}
+
+// Ties a token to the password it was issued under. With no server-side
+// session store there's nothing to delete when a password changes, so instead
+// every token carries this and stops matching once the stored hash changes.
+function passwordFingerprint(passwordHash: string, secret: string): string {
+  return createHmac("sha256", secret).update(`pw:${passwordHash}`).digest("base64url").slice(0, 22);
+}
+
+// Must be checked (after loading the admin) wherever a token is accepted.
+export function isTokenCurrent(payload: AuthTokenPayload, passwordHash: string, secret: string): boolean {
+  return payload.pw === passwordFingerprint(passwordHash, secret);
 }
 
 function base64UrlEncode(input: string): string {
@@ -28,8 +41,16 @@ function sign(payload: string, secret: string): string {
   return createHmac("sha256", secret).update(payload).digest("base64url");
 }
 
-export function signAuthToken(email: string, secret: string, ttlMs = 7 * 24 * 60 * 60 * 1000): string {
-  const payload: AuthTokenPayload = { email, exp: Date.now() + ttlMs };
+export function signAuthToken(
+  admin: { email: string; passwordHash: string },
+  secret: string,
+  ttlMs = 7 * 24 * 60 * 60 * 1000,
+): string {
+  const payload: AuthTokenPayload = {
+    email: admin.email,
+    exp: Date.now() + ttlMs,
+    pw: passwordFingerprint(admin.passwordHash, secret),
+  };
   const payloadB64 = base64UrlEncode(JSON.stringify(payload));
   const signature = sign(payloadB64, secret);
   return `${payloadB64}.${signature}`;

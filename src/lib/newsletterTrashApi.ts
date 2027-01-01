@@ -40,7 +40,7 @@ export function useListDeletedNewsletters(page: number, enabled: boolean) {
 export function useRestoreNewsletter() {
   return useMutation({
     mutationFn: (id: number) =>
-      customFetch<{ message: string }>(`/api/newsletters/${id}/restore`, { method: "POST" }),
+      customFetch<{ message: string; scheduleCancelled: boolean }>(`/api/newsletters/${id}/restore`, { method: "POST" }),
   });
 }
 

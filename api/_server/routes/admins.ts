@@ -5,6 +5,8 @@ import { db, adminsTable } from "../../_lib/db/index.js";
 import { requireAuth } from "../middlewares/requireAuth.js";
 import { requireSuperAdmin } from "../middlewares/requireSuperAdmin.js";
 import { logAudit } from "../lib/auditLog.js";
+import { signAuthToken } from "../lib/authToken.js";
+import { AUTH_COOKIE_NAME, AUTH_COOKIE_MAX_AGE_MS, authCookieOptions } from "../lib/authCookie.js";
 
 const router: IRouter = Router();
 
@@ -216,6 +218,14 @@ router.post("/admins/:id/reset-password", requireAuth, requireSuperAdmin, async 
     .set({ passwordHash, mustChangePassword: true })
     .where(eq(adminsTable.id, id))
     .returning(ADMIN_PUBLIC_COLUMNS);
+
+  // A reset signs the target out everywhere. When that's yourself, stay signed
+  // in so you go straight to choosing a new password.
+  const secret = process.env.SESSION_SECRET;
+  if (isSelf && secret) {
+    const token = signAuthToken({ email: target.email, passwordHash }, secret, AUTH_COOKIE_MAX_AGE_MS);
+    res.cookie(AUTH_COOKIE_NAME, token, authCookieOptions());
+  }
 
   req.log.info({ targetEmail: target.email, by: getRequesterEmail(req), isSelf }, "Admin password reset");
   await logAudit(req, {

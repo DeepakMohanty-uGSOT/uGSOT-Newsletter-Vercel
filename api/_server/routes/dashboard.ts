@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { db, employeesTable, newslettersTable, emailLogsTable, adminsTable } from "../../_lib/db/index.js";
-import { count, eq, desc, sql } from "drizzle-orm";
+import { count, eq, desc, isNull, sql } from "drizzle-orm";
 import { requireAuth } from "../middlewares/requireAuth.js";
 
 const router: IRouter = Router();
@@ -19,8 +19,8 @@ router.get("/dashboard/stats", requireAuth, async (req, res): Promise<void> => {
       recentNewsletters,
       recentFailedDeliveries,
     ] = await Promise.all([
-      db.select({ count: count() }).from(employeesTable),
-      db.select({ count: count() }).from(newslettersTable),
+      db.select({ count: count() }).from(employeesTable).where(isNull(employeesTable.deletedAt)),
+      db.select({ count: count() }).from(newslettersTable).where(isNull(newslettersTable.deletedAt)),
       db.select({ count: count() }).from(emailLogsTable).where(eq(emailLogsTable.deliveryStatus, "sent")),
       db.select({ count: count() }).from(emailLogsTable).where(eq(emailLogsTable.deliveryStatus, "failed")),
       db.select({ count: count() }).from(emailLogsTable).where(eq(emailLogsTable.deliveryStatus, "pending")),
@@ -28,6 +28,7 @@ router.get("/dashboard/stats", requireAuth, async (req, res): Promise<void> => {
       db
         .select({ topic: newslettersTable.topic, count: sql<number>`cast(count(*) as int)` })
         .from(newslettersTable)
+        .where(isNull(newslettersTable.deletedAt))
         .groupBy(newslettersTable.topic)
         .orderBy(desc(sql`count(*)`)),
       db
@@ -52,6 +53,7 @@ router.get("/dashboard/stats", requireAuth, async (req, res): Promise<void> => {
         })
         .from(newslettersTable)
         .leftJoin(emailLogsTable, eq(newslettersTable.id, emailLogsTable.newsletterId))
+        .where(isNull(newslettersTable.deletedAt))
         .groupBy(newslettersTable.id)
         .orderBy(desc(newslettersTable.uploadedAt))
         .limit(5),

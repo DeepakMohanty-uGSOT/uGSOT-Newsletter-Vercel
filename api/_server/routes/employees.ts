@@ -276,11 +276,14 @@ router.post("/employees/upload", requireAuth, upload.single("file"), async (req,
   // an accidental re-upload of the wrong file is now a 30-day-recoverable
   // mistake instead of a permanent one.
   const senderEmail = (req as { adminEmail?: string }).adminEmail ?? null;
+  let replacedCount = 0;
   try {
-    await db
+    const replaced = await db
       .update(employeesTable)
       .set({ deletedAt: new Date(), deletedByAdminEmail: senderEmail })
-      .where(isNull(employeesTable.deletedAt));
+      .where(isNull(employeesTable.deletedAt))
+      .returning({ id: employeesTable.id });
+    replacedCount = replaced.length;
     req.log.info({}, "Moved existing employees to Recently Deleted before upload");
   } catch (err) {
     req.log.error({ err }, "Failed to clear existing employees before upload");
@@ -330,18 +333,35 @@ router.post("/employees/upload", requireAuth, upload.single("file"), async (req,
     }
 
     try {
-      await db.insert(employeesTable).values({ employeeName: name, employeeEmail: email }).onConflictDoNothing();
-      added++;
-      req.log.info({ rowIndex, name, email }, "Added employee");
+      // A duplicate doesn't throw here, it just inserts (and returns) nothing.
+      const inserted = await db
+        .insert(employeesTable)
+        .values({ employeeName: name, employeeEmail: email })
+        .onConflictDoNothing()
+        .returning({ id: employeesTable.id });
+      if (inserted.length > 0) {
+        added++;
+        req.log.info({ rowIndex, name, email }, "Added employee");
+      } else {
+        skipped++;
+        errors.push(`Row ${rowIndex}: Duplicate email skipped: ${email}`);
+      }
     } catch (err) {
       skipped++;
-      const errorMsg = `Row ${rowIndex}: Duplicate email skipped: ${email}`;
+      const errorMsg = `Row ${rowIndex}: Could not add ${email}`;
       errors.push(errorMsg);
       req.log.warn({ rowIndex, email, err }, errorMsg);
     }
   }
 
   req.log.info({ added, skipped, invalid }, "Employee upload complete (previous data replaced)");
+  await logAudit(req, {
+    action: "employee.bulk_import",
+    targetType: "employee",
+    targetId: null,
+    targetLabel: req.file.originalname,
+    metadata: { added, skipped, invalid, replaced: replacedCount },
+  });
   res.json({ added, skipped, invalid, replaced: true, errors: errors.slice(0, 50) });
 });
 

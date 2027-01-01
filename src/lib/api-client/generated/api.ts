@@ -800,6 +800,8 @@ export const getSendNewsletterUrl = (id: number) => {
 export interface SendNewsletterInput {
   /** If provided, sends only to these employee email addresses instead of all employees. */
   emails?: string[];
+  /** Also email people who already received this newsletter. Default: skip them. */
+  includeAlreadySent?: boolean;
 }
 
 export const sendNewsletter = async (

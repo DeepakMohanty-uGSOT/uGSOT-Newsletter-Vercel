@@ -77,6 +77,8 @@ export interface SendResult {
   sent: number;
   failed: number;
   total: number;
+  /** People left out because they already received this newsletter. */
+  skipped: number;
 }
 
 export type EmailLogDeliveryStatus =
