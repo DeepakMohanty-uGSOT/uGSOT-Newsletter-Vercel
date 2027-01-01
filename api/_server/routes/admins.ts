@@ -6,6 +6,7 @@ import { requireAuth } from "../middlewares/requireAuth.js";
 import { requireSuperAdmin } from "../middlewares/requireSuperAdmin.js";
 import { logAudit } from "../lib/auditLog.js";
 import { signAuthToken } from "../lib/authToken.js";
+import { getDefaultPassword, isMissingTableError, setDefaultPassword } from "../lib/defaultPassword.js";
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_MAX_AGE_MS, authCookieOptions } from "../lib/authCookie.js";
 
 const router: IRouter = Router();
@@ -34,6 +35,32 @@ router.get("/admins", requireAuth, requireSuperAdmin, async (_req, res): Promise
   res.json({ admins: rows });
 });
 
+router.get("/admins/default-password", requireAuth, requireSuperAdmin, async (_req, res): Promise<void> => {
+  res.json({ defaultPassword: await getDefaultPassword() });
+});
+
+// Only affects admins added from now on; existing accounts keep their password.
+router.put("/admins/default-password", requireAuth, requireSuperAdmin, async (req, res): Promise<void> => {
+  const defaultPassword = String((req.body as { defaultPassword?: string })?.defaultPassword ?? "").trim();
+  if (defaultPassword.length < 8) {
+    res.status(400).json({ error: "Default password must be at least 8 characters" });
+    return;
+  }
+
+  try {
+    await setDefaultPassword(defaultPassword, getRequesterEmail(req) ?? null);
+  } catch (err) {
+    if (!isMissingTableError(err)) throw err;
+    req.log.error({ err }, "app_settings table is missing");
+    res.status(503).json({ error: "The settings table doesn't exist yet. Run sql/create_app_settings.sql on the database first." });
+    return;
+  }
+
+  // The password itself stays out of the log on purpose.
+  await logAudit(req, { action: "admin.default_password_change", targetType: "admin", targetLabel: "Default password" });
+  res.json({ defaultPassword });
+});
+
 router.post("/admins", requireAuth, requireSuperAdmin, async (req, res): Promise<void> => {
   const { email, initialPassword, role } = req.body as {
     email?: string;
@@ -41,12 +68,14 @@ router.post("/admins", requireAuth, requireSuperAdmin, async (req, res): Promise
     role?: string;
   };
 
-  if (!email || !initialPassword) {
-    res.status(400).json({ error: "Email and initial password are required" });
+  if (!email) {
+    res.status(400).json({ error: "Email is required" });
     return;
   }
-  if (initialPassword.length < 8) {
-    res.status(400).json({ error: "Initial password must be at least 8 characters" });
+  const usesDefaultPassword = !initialPassword?.trim();
+  const password = usesDefaultPassword ? await getDefaultPassword() : initialPassword!;
+  if (password.length < 8) {
+    res.status(400).json({ error: "Temporary password must be at least 8 characters" });
     return;
   }
   const resolvedRole = role === "super_admin" ? "super_admin" : "admin";
@@ -57,7 +86,7 @@ router.post("/admins", requireAuth, requireSuperAdmin, async (req, res): Promise
     return;
   }
 
-  const passwordHash = await bcrypt.hash(initialPassword, 10);
+  const passwordHash = await bcrypt.hash(password, 10);
   const creatorId = getRequesterId(req) ?? null;
 
   const [created] = await db
@@ -75,8 +104,10 @@ router.post("/admins", requireAuth, requireSuperAdmin, async (req, res): Promise
     { createdEmail: email, role: resolvedRole, by: getRequesterEmail(req) },
     "New admin created",
   );
-  await logAudit(req, { action: "admin.create", targetType: "admin", targetId: created.id, targetLabel: email, metadata: { role: resolvedRole } });
-  res.status(201).json(created);
+  await logAudit(req, { action: "admin.create", targetType: "admin", targetId: created.id, targetLabel: email, metadata: { role: resolvedRole, usesDefaultPassword } });
+  // Echoed back so the confirmation shows the password that was really used,
+  // even if someone changed the default while the form was open.
+  res.status(201).json({ ...created, defaultPasswordUsed: usesDefaultPassword ? password : null });
 });
 
 router.patch("/admins/:id/active", requireAuth, requireSuperAdmin, async (req, res): Promise<void> => {

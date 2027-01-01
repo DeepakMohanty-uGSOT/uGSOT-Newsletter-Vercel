@@ -31,14 +31,39 @@ export function useListAdmins() {
 export function useCreateAdmin() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: { email: string; initialPassword: string; role: "super_admin" | "admin" }) =>
-      customFetch<AdminRecord>("/api/admins", {
+    // Leave initialPassword empty to give them the default password.
+    mutationFn: (data: { email: string; initialPassword?: string; role: "super_admin" | "admin" }) =>
+      customFetch<AdminRecord & { defaultPasswordUsed: string | null }>("/api/admins", {
         method: "POST",
         body: JSON.stringify(data),
       }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: getListAdminsQueryKey() });
     },
+  });
+}
+
+export function getDefaultPasswordQueryKey() {
+  return ["/api/admins/default-password"] as const;
+}
+
+export function useDefaultPassword(enabled: boolean) {
+  return useQuery({
+    queryKey: getDefaultPasswordQueryKey(),
+    queryFn: () => customFetch<{ defaultPassword: string }>("/api/admins/default-password", { method: "GET" }),
+    enabled,
+  });
+}
+
+export function useSetDefaultPassword() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (defaultPassword: string) =>
+      customFetch<{ defaultPassword: string }>("/api/admins/default-password", {
+        method: "PUT",
+        body: JSON.stringify({ defaultPassword }),
+      }),
+    onSuccess: (result) => queryClient.setQueryData(getDefaultPasswordQueryKey(), result),
   });
 }
 

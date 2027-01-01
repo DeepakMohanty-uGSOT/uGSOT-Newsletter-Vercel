@@ -37,6 +37,7 @@ export type AuditAction =
   | "admin.reset_password"
   | "admin.delete"
   | "admin.login_failed"
+  | "admin.default_password_change"
   | "newsletter.upload"
   | "newsletter.update"
   | "newsletter.delete"

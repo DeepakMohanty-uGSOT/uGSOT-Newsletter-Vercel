@@ -28,15 +28,19 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { DefaultPasswordDialog } from "@/components/users/DefaultPasswordDialog";
 import { useToast } from "@/hooks/use-toast";
 import { useGetMe, getGetMeQueryKey } from "@/lib/api-client";
-import { useListAdmins, useCreateAdmin, useSetAdminActive, useSetAdminRole, useDeleteAdmin, useResetAdminPassword, type AdminRecord } from "@/lib/adminApi";
+import { useListAdmins, useCreateAdmin, useSetAdminActive, useSetAdminRole, useDeleteAdmin, useResetAdminPassword, useDefaultPassword, type AdminRecord } from "@/lib/adminApi";
 import { Plus, Loader2, ShieldCheck, MoreVertical, KeyRound } from "lucide-react";
 import { format } from "date-fns";
 
 const createAdminSchema = z.object({
   email: z.string().email("Please enter a valid email address"),
-  initialPassword: z.string().min(8, "Initial password must be at least 8 characters"),
+  // Optional: blank means "use the default password".
+  initialPassword: z
+    .string()
+    .refine((value) => !value.trim() || value.length >= 8, "Temporary password must be at least 8 characters"),
   role: z.enum(["admin", "super_admin"]),
 });
 
@@ -56,6 +60,8 @@ export default function Users() {
   const resetPasswordMutation = useResetAdminPassword();
   const { toast } = useToast();
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [defaultPasswordOpen, setDefaultPasswordOpen] = useState(false);
+  const { data: defaultPasswordData } = useDefaultPassword(dialogOpen);
   const [deleteTarget, setDeleteTarget] = useState<AdminRecord | null>(null);
   const [resetPasswordTarget, setResetPasswordTarget] = useState<AdminRecord | null>(null);
   const [newPasswordValue, setNewPasswordValue] = useState("");
@@ -68,8 +74,13 @@ export default function Users() {
 
   const onCreate = (values: z.infer<typeof createAdminSchema>) => {
     createAdminMutation.mutate(values, {
-      onSuccess: () => {
-        toast({ title: "Admin added", description: `${values.email} can now sign in with the password you set.` });
+      onSuccess: ({ defaultPasswordUsed }) => {
+        toast({
+          title: "Admin added",
+          description: defaultPasswordUsed
+            ? `${values.email} can now sign in with the default password: ${defaultPasswordUsed}`
+            : `${values.email} can now sign in with the password you set.`,
+        });
         form.reset();
         setDialogOpen(false);
       },
@@ -157,17 +168,23 @@ export default function Users() {
             <h1 className="text-2xl font-semibold tracking-tight">Users</h1>
             <p className="text-muted-foreground">Manage who can sign in to this admin console.</p>
           </div>
-          <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-            <Button onClick={() => setDialogOpen(true)} className="gap-2">
-              <Plus className="h-4 w-4" />
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" onClick={() => setDefaultPasswordOpen(true)}>
+              <KeyRound />
+              Default Password
+            </Button>
+            <Button onClick={() => setDialogOpen(true)}>
+              <Plus />
               Add Admin
             </Button>
+          </div>
+          <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
             <DialogContent>
               <DialogHeader>
                 <DialogTitle>Add a new admin</DialogTitle>
                 <DialogDescription>
-                  Set an initial password and share it with them directly. They will be required to
-                  set their own password the first time they sign in.
+                  Share the temporary password with them directly. They will be required to set their
+                  own password the first time they sign in.
                 </DialogDescription>
               </DialogHeader>
               <Form {...form}>
@@ -190,10 +207,31 @@ export default function Users() {
                     name="initialPassword"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>Initial password</FormLabel>
+                        <FormLabel>Temporary password (optional)</FormLabel>
                         <FormControl>
-                          <Input type="text" placeholder="At least 8 characters" {...field} />
+                          <Input type="text" autoComplete="off" placeholder="Leave blank to use the default" {...field} />
                         </FormControl>
+                        {!field.value.trim() && (
+                          <p className="text-sm text-muted-foreground">
+                            {defaultPasswordData ? (
+                              <>
+                                Default password:{" "}
+                                <code className="rounded bg-secondary px-1.5 py-0.5 text-foreground">
+                                  {defaultPasswordData.defaultPassword}
+                                </code>
+                              </>
+                            ) : (
+                              "The default password will be used."
+                            )}{" "}
+                            <button
+                              type="button"
+                              className="text-primary hover:underline"
+                              onClick={() => setDefaultPasswordOpen(true)}
+                            >
+                              Change default
+                            </button>
+                          </p>
+                        )}
                         <FormMessage />
                       </FormItem>
                     )}
@@ -345,6 +383,8 @@ export default function Users() {
           </CardContent>
         </Card>
       </div>
+
+      <DefaultPasswordDialog open={defaultPasswordOpen} onOpenChange={setDefaultPasswordOpen} />
 
       <AlertDialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
         <AlertDialogContent>

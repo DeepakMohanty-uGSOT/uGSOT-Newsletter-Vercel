@@ -170,6 +170,11 @@ router.post("/auth/change-password", requireAuth, async (req, res): Promise<void
     res.status(400).json({ error: "New password must be at least 8 characters" });
     return;
   }
+  // Otherwise a new admin could "replace" the shared default with itself.
+  if (newPassword === currentPassword) {
+    res.status(400).json({ error: "Choose a password that's different from your current one" });
+    return;
+  }
 
   const adminEmail = (req as unknown as { adminEmail?: string }).adminEmail;
   if (!adminEmail) {

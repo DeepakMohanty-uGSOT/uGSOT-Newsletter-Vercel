@@ -31,6 +31,7 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.reset_password": "Reset admin password",
   "admin.delete": "Deleted admin",
   "admin.login_failed": "Failed login",
+  "admin.default_password_change": "Changed default password",
   "newsletter.upload": "Uploaded newsletter",
   "newsletter.update": "Edited newsletter",
   "newsletter.delete": "Moved newsletter to trash",
@@ -90,7 +91,7 @@ function detailsFor(entry: AuditLogEntry): string {
       case "admin.role_change":
         return `${meta.fromRole} → ${meta.toRole}`;
       case "admin.create":
-        return `Role: ${meta.role}`;
+        return `Role: ${meta.role}${meta.usesDefaultPassword ? " (default password)" : ""}`;
       case "admin.reset_password":
         return meta.resetOwnAccount ? "Reset their own password" : "Reset another admin's password";
       case "employee.bulk_delete":
