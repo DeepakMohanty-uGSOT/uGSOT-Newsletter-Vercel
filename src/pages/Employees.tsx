@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { useListEmployees, useDeleteEmployee, getListEmployeesQueryKey } from "@/lib/api-client";
+import { useListEmployees, useDeleteEmployee, getListEmployeesQueryKey, type ListEmployeesSort } from "@/lib/api-client";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
-import { Trash2, Search, Loader2, FileUp, AlertTriangle, Plus, Pencil, Download, MoreVertical, History, Undo2 } from "lucide-react";
+import { Trash2, Search, Loader2, FileUp, AlertTriangle, Plus, Pencil, Download, MoreVertical, History, Undo2, ArrowUpDown } from "lucide-react";
 import { format } from "date-fns";
 import { useUploadEmployeeFile } from "@/hooks/use-upload";
 import {
@@ -34,10 +35,18 @@ import {
 
 type Employee = { id: number; employeeName: string; employeeEmail: string; createdAt: string };
 
+const SORT_OPTIONS: { value: ListEmployeesSort; label: string }[] = [
+  { value: "name_asc", label: "Name: A to Z" },
+  { value: "name_desc", label: "Name: Z to A" },
+  { value: "added_asc", label: "Original order (oldest first)" },
+  { value: "added_desc", label: "Newest first" },
+];
+
 export default function Employees() {
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [page, setPage] = useState(1);
+  const [sort, setSort] = useState<ListEmployeesSort>("name_asc");
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { uploadFile, isUploading } = useUploadEmployeeFile();
@@ -90,15 +99,16 @@ export default function Employees() {
     return () => clearTimeout(timer);
   }, [search]);
 
+  const listParams = { search: debouncedSearch || undefined, page, pageSize: 10, sort };
   const { data, isLoading } = useListEmployees(
-    { search: debouncedSearch || undefined, page, pageSize: 10 },
-    { query: { queryKey: getListEmployeesQueryKey({ search: debouncedSearch || undefined, page, pageSize: 10 }) } }
+    listParams,
+    { query: { queryKey: getListEmployeesQueryKey(listParams) } }
   );
 
   useEffect(() => {
-    // Clear selection when the visible page/filter changes so stale IDs aren't carried over.
+    // Clear selection when the visible page/filter/order changes so stale IDs aren't carried over.
     setSelectedIds([]);
-  }, [page, debouncedSearch]);
+  }, [page, debouncedSearch, sort]);
 
   const deleteMutation = useDeleteEmployee();
 
@@ -352,14 +362,27 @@ export default function Employees() {
       <Card>
         <CardHeader className="pb-4">
           <div className="flex items-center justify-between gap-4 flex-wrap">
-            <div className="relative flex-1 max-w-sm">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-              <Input
-                placeholder="Search employees..."
-                className="pl-8"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
+            <div className="flex flex-1 flex-col sm:flex-row sm:items-center gap-3">
+              <div className="relative flex-1 sm:max-w-sm">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  placeholder="Search employees..."
+                  className="pl-8"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <Select value={sort} onValueChange={(value) => { setSort(value as ListEmployeesSort); setPage(1); }}>
+                <SelectTrigger className="w-full sm:w-64" aria-label="Sort employees">
+                  <ArrowUpDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  <span className="flex-1 truncate text-left pl-2"><SelectValue /></span>
+                </SelectTrigger>
+                <SelectContent>
+                  {SORT_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
             {selectedIds.length > 0 && (
               <Button variant="destructive" size="sm" onClick={() => setBulkDeleteConfirmOpen(true)}>

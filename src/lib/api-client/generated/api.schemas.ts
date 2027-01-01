@@ -123,10 +123,17 @@ export interface DashboardStats {
   recentFailedDeliveries: EmailLog[];
 }
 
+export type ListEmployeesSort =
+  | "name_asc"
+  | "name_desc"
+  | "added_asc"
+  | "added_desc";
+
 export type ListEmployeesParams = {
   search?: string;
   page?: number;
   pageSize?: number;
+  sort?: ListEmployeesSort;
 };
 
 export type ListNewslettersParams = {

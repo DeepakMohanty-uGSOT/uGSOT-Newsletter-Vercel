@@ -2,7 +2,7 @@ import { Router, type IRouter } from "express";
 import multer from "multer";
 import * as XLSX from "xlsx";
 import { db, employeesTable } from "../../_lib/db/index.js";
-import { eq, ilike, or, and, count, sql, inArray, isNull, lt, desc } from "drizzle-orm";
+import { eq, ilike, or, and, count, sql, inArray, isNull, lt, desc, type SQL } from "drizzle-orm";
 import { requireAuth } from "../middlewares/requireAuth.js";
 import { logAudit } from "../lib/auditLog.js";
 
@@ -27,9 +27,23 @@ function dbErrorMessage(err: unknown, fallback: string): string {
   return fallback;
 }
 
+// Names are compared in lower case so "amit" and "Amit" sort together. Every
+// option ends with the id, so rows that tie keep a fixed order across pages.
+const employeeNameKey = sql`lower(${employeesTable.employeeName})`;
+const EMPLOYEE_SORTS: Record<string, SQL[]> = {
+  name_asc: [sql`${employeeNameKey} asc`, sql`${employeesTable.id} asc`],
+  name_desc: [sql`${employeeNameKey} desc`, sql`${employeesTable.id} desc`],
+  added_asc: [sql`${employeesTable.createdAt} asc`, sql`${employeesTable.id} asc`],
+  added_desc: [sql`${employeesTable.createdAt} desc`, sql`${employeesTable.id} desc`],
+};
+
 router.get("/employees", requireAuth, async (req, res): Promise<void> => {
   try {
-    const { search, page = "1", pageSize = "20" } = req.query as Record<string, string>;
+    const { search, page = "1", pageSize = "20", sort = "added_asc" } = req.query as Record<string, string>;
+    if (!Object.hasOwn(EMPLOYEE_SORTS, sort)) {
+      res.status(400).json({ error: "Invalid sort option" });
+      return;
+    }
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const size = Math.min(100, Math.max(1, parseInt(pageSize, 10) || 20));
     const offset = (pageNum - 1) * size;
@@ -51,7 +65,7 @@ router.get("/employees", requireAuth, async (req, res): Promise<void> => {
     countQuery = countQuery.where(filter) as typeof countQuery;
 
     const [employees, [{ count: total }]] = await Promise.all([
-      query.limit(size).offset(offset).orderBy(employeesTable.createdAt),
+      query.limit(size).offset(offset).orderBy(...EMPLOYEE_SORTS[sort]),
       countQuery,
     ]);
 
