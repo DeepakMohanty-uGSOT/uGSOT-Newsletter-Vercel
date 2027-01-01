@@ -6,7 +6,8 @@ import { requireAuth } from "../middlewares/requireAuth.js";
 import { requireSuperAdmin } from "../middlewares/requireSuperAdmin.js";
 import { logAudit } from "../lib/auditLog.js";
 import { signAuthToken } from "../lib/authToken.js";
-import { getDefaultPassword, isMissingTableError, setDefaultPassword } from "../lib/defaultPassword.js";
+import { MISSING_SETTINGS_TABLE_MESSAGE, isMissingTableError } from "../lib/appSettings.js";
+import { getDefaultPassword, setDefaultPassword } from "../lib/defaultPassword.js";
 import { AUTH_COOKIE_NAME, AUTH_COOKIE_MAX_AGE_MS, authCookieOptions } from "../lib/authCookie.js";
 
 const router: IRouter = Router();
@@ -52,7 +53,7 @@ router.put("/admins/default-password", requireAuth, requireSuperAdmin, async (re
   } catch (err) {
     if (!isMissingTableError(err)) throw err;
     req.log.error({ err }, "app_settings table is missing");
-    res.status(503).json({ error: "The settings table doesn't exist yet. Run sql/create_app_settings.sql on the database first." });
+    res.status(503).json({ error: MISSING_SETTINGS_TABLE_MESSAGE });
     return;
   }
 

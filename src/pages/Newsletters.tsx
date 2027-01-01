@@ -26,6 +26,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EditNewsletterDialog } from "@/components/newsletters/EditNewsletterDialog";
+import { FillWithAi } from "@/components/newsletters/FillWithAi";
 import { PdfViewerDialog } from "@/components/newsletters/PdfViewerDialog";
 import { newsletterPdfUrl } from "@/lib/newsletterEditApi";
 import { useUploadNewsletter } from "@/hooks/use-upload";
@@ -419,14 +420,21 @@ export default function Newsletters() {
             Recently Deleted
           </Button>
 
-        <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
+        <Dialog
+          open={uploadOpen}
+          onOpenChange={(open) => {
+            setUploadOpen(open);
+            // The file box is empty again when the dialog reopens.
+            if (!open) setUploadFile(null);
+          }}
+        >
           <DialogTrigger asChild>
             <Button>
               <Plus className="mr-2 h-4 w-4" />
               New Newsletter
             </Button>
           </DialogTrigger>
-          <DialogContent>
+          <DialogContent className="max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>Upload Newsletter</DialogTitle>
               <DialogDescription>
@@ -435,9 +443,26 @@ export default function Newsletters() {
             </DialogHeader>
             <form onSubmit={handleUploadSubmit} className="space-y-4 pt-4">
               <div className="space-y-2">
+                <Label htmlFor="pdf">PDF File *</Label>
+                <Input 
+                  id="pdf" 
+                  type="file" 
+                  accept=".pdf" 
+                  onChange={(e) => setUploadFile(e.target.files?.[0] || null)} 
+                  required 
+                />
+              </div>
+              <FillWithAi
+                key={uploadFile ? `${uploadFile.name}-${uploadFile.size}-${uploadFile.lastModified}` : "none"}
+                pdf={uploadFile}
+                details={uploadData}
+                onChange={setUploadData}
+              />
+              <div className="space-y-2">
                 <Label htmlFor="title">Title *</Label>
                 <Input 
                   id="title" 
+                  placeholder="uGSOT Newsletter – Issue 017 | December 2026"
                   value={uploadData.title} 
                   onChange={(e) => setUploadData({ ...uploadData, title: e.target.value })} 
                   required 
@@ -456,6 +481,7 @@ export default function Newsletters() {
                 <Label htmlFor="description">Description</Label>
                 <Textarea 
                   id="description" 
+                  rows={5}
                   value={uploadData.description} 
                   onChange={(e) => setUploadData({ ...uploadData, description: e.target.value })} 
                 />
@@ -474,16 +500,6 @@ export default function Newsletters() {
                     ))}
                   </SelectContent>
                 </Select>
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="pdf">PDF File *</Label>
-                <Input 
-                  id="pdf" 
-                  type="file" 
-                  accept=".pdf" 
-                  onChange={(e) => setUploadFile(e.target.files?.[0] || null)} 
-                  required 
-                />
               </div>
               <DialogFooter>
                 <Button type="submit" disabled={isUploading}>

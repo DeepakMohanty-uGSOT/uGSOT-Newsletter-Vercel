@@ -32,6 +32,7 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.delete": "Deleted admin",
   "admin.login_failed": "Failed login",
   "admin.default_password_change": "Changed default password",
+  "newsletter.ai_details": "Used AI for newsletter details",
   "newsletter.upload": "Uploaded newsletter",
   "newsletter.update": "Edited newsletter",
   "newsletter.delete": "Moved newsletter to trash",
@@ -42,6 +43,7 @@ const ACTION_LABELS: Record<string, string> = {
   "newsletter.schedule_cancel": "Cancelled scheduled newsletter",
   "newsletter.schedule_sent": "Sent scheduled newsletter",
   "newsletter.schedule_failed": "Scheduled newsletter send failed",
+  "settings.gemini_key_change": "Changed Gemini settings",
 };
 
 const TARGET_TYPES: { value: string; label: string }[] = [
@@ -49,6 +51,7 @@ const TARGET_TYPES: { value: string; label: string }[] = [
   { value: "employee", label: "Employee" },
   { value: "admin", label: "Admin" },
   { value: "newsletter", label: "Newsletter" },
+  { value: "settings", label: "Settings" },
 ];
 
 function actionVariant(action: string): "default" | "destructive" | "secondary" {
@@ -75,6 +78,10 @@ function detailsFor(entry: AuditLogEntry): string {
     switch (entry.action) {
       case "newsletter.update":
         return `Changed ${(meta.changed as string[]).join(", ")}${meta.previousTitle ? ` (was "${meta.previousTitle}")` : ""}`;
+      case "settings.gemini_key_change":
+        return [meta.keyEnding && `New key ends in ${meta.keyEnding}`, meta.model && `Model ${meta.model}`].filter(Boolean).join(", ");
+      case "newsletter.ai_details":
+        return `${meta.succeeded ? "Details written" : "Didn't work"} (${meta.model})`;
       case "newsletter.send":
       case "newsletter.schedule_sent":
         return `${meta.sent ?? 0} sent, ${meta.failed ?? 0} failed${meta.skipped ? `, ${meta.skipped} skipped` : ""}${meta.customRecipients ? " (custom recipients)" : ""}`;

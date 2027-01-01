@@ -38,6 +38,7 @@ export type AuditAction =
   | "admin.delete"
   | "admin.login_failed"
   | "admin.default_password_change"
+  | "newsletter.ai_details"
   | "newsletter.upload"
   | "newsletter.update"
   | "newsletter.delete"
@@ -47,9 +48,10 @@ export type AuditAction =
   | "newsletter.schedule"
   | "newsletter.schedule_cancel"
   | "newsletter.schedule_sent"
-  | "newsletter.schedule_failed";
+  | "newsletter.schedule_failed"
+  | "settings.gemini_key_change";
 
-export type AuditTargetType = "theme" | "employee" | "admin" | "newsletter";
+export type AuditTargetType = "theme" | "employee" | "admin" | "newsletter" | "settings";
 
 export interface LogAuditOptions {
   action: AuditAction;

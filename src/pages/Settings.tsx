@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { useQueryClient } from "@tanstack/react-query";
 import { User, LogOut } from "lucide-react";
+import { GeminiSettingsCard } from "@/components/gemini/GeminiSettingsCard";
 
 export default function Settings() {
   const { data: session } = useGetMe({ query: { queryKey: getGetMeQueryKey() } });
@@ -56,6 +57,8 @@ export default function Settings() {
             </div>
           </CardContent>
         </Card>
+
+        {session?.role === "super_admin" && <GeminiSettingsCard />}
       </div>
     </AppLayout>
   );
