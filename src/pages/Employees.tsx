@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Link, useLocation } from "wouter";
 import { useListEmployees, useDeleteEmployee, getListEmployeesQueryKey, type ListEmployeesSort } from "@/lib/api-client";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -42,11 +43,33 @@ const SORT_OPTIONS: { value: ListEmployeesSort; label: string }[] = [
   { value: "added_desc", label: "Newest first" },
 ];
 
+// The list's search, order and page live in the address bar, so coming back
+// from an employee's report returns to the same spot.
+function readListUrl() {
+  const params = new URLSearchParams(window.location.search);
+  return {
+    search: params.get("search") ?? "",
+    page: Math.max(1, parseInt(params.get("page") ?? "", 10) || 1),
+    sort: SORT_OPTIONS.find((option) => option.value === params.get("sort"))?.value ?? "name_asc",
+  };
+}
+
+function buildListUrl({ search, page, sort }: ReturnType<typeof readListUrl>): string {
+  const params = new URLSearchParams();
+  if (search) params.set("search", search);
+  if (sort !== "name_asc") params.set("sort", sort);
+  if (page > 1) params.set("page", String(page));
+  const query = params.toString();
+  return query ? `/employees?${query}` : "/employees";
+}
+
 export default function Employees() {
-  const [search, setSearch] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [page, setPage] = useState(1);
-  const [sort, setSort] = useState<ListEmployeesSort>("name_asc");
+  const [initial] = useState(readListUrl);
+  const [search, setSearch] = useState(initial.search);
+  const [debouncedSearch, setDebouncedSearch] = useState(initial.search);
+  const [page, setPage] = useState(initial.page);
+  const [sort, setSort] = useState<ListEmployeesSort>(initial.sort);
+  const [, navigate] = useLocation();
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { uploadFile, isUploading } = useUploadEmployeeFile();
@@ -91,19 +114,40 @@ export default function Employees() {
 
   // Debounce search
   useEffect(() => {
+    if (search === debouncedSearch) return;
     const timer = setTimeout(() => {
       setDebouncedSearch(search);
       setPage(1);
     }, 500);
 
     return () => clearTimeout(timer);
-  }, [search]);
+  }, [search, debouncedSearch]);
+
+  const listUrl = buildListUrl({ search: debouncedSearch, page, sort });
+  useEffect(() => {
+    // AppLayout may have just redirected (signed out, password change due).
+    if (!window.location.pathname.endsWith("/employees")) return;
+    navigate(listUrl, { replace: true });
+  }, [listUrl, navigate]);
+
+  const openReport = (id: number) => {
+    // Dragging to select a name or email also ends in a click; don't leave then.
+    if (window.getSelection()?.toString()) return;
+    navigate(`/employees/${id}`, { state: { employeesUrl: listUrl } });
+  };
 
   const listParams = { search: debouncedSearch || undefined, page, pageSize: 10, sort };
   const { data, isLoading } = useListEmployees(
     listParams,
     { query: { queryKey: getListEmployeesQueryKey(listParams) } }
   );
+
+  useEffect(() => {
+    // The list can shrink while a later page is open or linked to.
+    if (data && data.total > 0 && data.employees.length === 0) {
+      setPage(Math.ceil(data.total / data.pageSize));
+    }
+  }, [data]);
 
   useEffect(() => {
     // Clear selection when the visible page/filter/order changes so stale IDs aren't carried over.
@@ -305,7 +349,7 @@ export default function Employees() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between mb-8 gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Employees</h1>
-          <p className="text-muted-foreground mt-1">Manage employee records for newsletter distribution.</p>
+          <p className="text-muted-foreground mt-1">Manage employee records for newsletter distribution. Click an employee to see their full report.</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <Button variant="outline" onClick={handleExport} disabled={isExporting}>
@@ -429,18 +473,32 @@ export default function Employees() {
                   </TableRow>
                 ) : (
                   employees.map((employee) => (
-                    <TableRow key={employee.id} data-state={selectedIds.includes(employee.id) ? "selected" : undefined}>
-                      <TableCell>
+                    <TableRow
+                      key={employee.id}
+                      className="cursor-pointer"
+                      data-state={selectedIds.includes(employee.id) ? "selected" : undefined}
+                      onClick={() => openReport(employee.id)}
+                    >
+                      <TableCell className="cursor-default" onClick={(e) => e.stopPropagation()}>
                         <Checkbox
                           checked={selectedIds.includes(employee.id)}
                           onCheckedChange={() => toggleSelectOne(employee.id)}
                           aria-label={`Select ${employee.employeeName}`}
                         />
                       </TableCell>
-                      <TableCell className="font-medium">{employee.employeeName}</TableCell>
+                      <TableCell className="font-medium">
+                        <Link
+                          href={`/employees/${employee.id}`}
+                          state={{ employeesUrl: listUrl }}
+                          className="hover:underline"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {employee.employeeName}
+                        </Link>
+                      </TableCell>
                       <TableCell>{employee.employeeEmail}</TableCell>
                       <TableCell>{format(new Date(employee.createdAt), "MMM d, yyyy")}</TableCell>
-                      <TableCell className="text-right">
+                      <TableCell className="cursor-default text-right" onClick={(e) => e.stopPropagation()}>
                         <Button
                           variant="ghost"
                           size="icon"

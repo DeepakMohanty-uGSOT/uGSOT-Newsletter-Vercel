@@ -9,6 +9,7 @@ import Login from "./pages/Login";
 import Dashboard from "./pages/Dashboard";
 import Settings from "./pages/Settings";
 import Employees from "./pages/Employees";
+import EmployeeDetail from "./pages/EmployeeDetail";
 import Newsletters from "./pages/Newsletters";
 import NewsletterDetail from "./pages/NewsletterDetail";
 import EmailLogs from "./pages/EmailLogs";
@@ -28,6 +29,7 @@ function Router() {
       <Route path="/users" component={Users} />
       <Route path="/dashboard" component={Dashboard} />
       <Route path="/employees" component={Employees} />
+      <Route path="/employees/:id" component={EmployeeDetail} />
       <Route path="/newsletters" component={Newsletters} />
       <Route path="/newsletters/:id" component={NewsletterDetail} />
       <Route path="/themes" component={Themes} />
