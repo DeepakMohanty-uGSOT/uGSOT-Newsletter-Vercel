@@ -16,6 +16,8 @@ export interface EmployeeReportSend {
   sentAt: string;
   isRepeat: boolean;
   errorMessage: string | null;
+  /** Null if this email's opens weren't tracked. */
+  opens: { firstOpenedAt: string | null; lastOpenedAt: string | null; openCount: number } | null;
 }
 
 export interface EmployeeReportMissed {
@@ -38,6 +40,8 @@ export interface EmployeeReport {
     deliveryRate: number | null;
     firstReceivedAt: string | null;
     lastReceivedAt: string | null;
+    newslettersTracked: number;
+    newslettersOpened: number;
   };
   history: EmployeeReportSend[];
   notReceived: EmployeeReportMissed[];

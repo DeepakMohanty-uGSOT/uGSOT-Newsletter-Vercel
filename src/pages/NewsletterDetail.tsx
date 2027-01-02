@@ -7,11 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Badge } from "@/components/ui/badge";
-import { ChevronLeft, Download, FileText, BarChart3, Clock, AlertCircle, Eye, Pencil, Send } from "lucide-react";
+import { ChevronLeft, Download, FileText, BarChart3, Clock, AlertCircle, Eye, MailOpen, Pencil, Send } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { EditNewsletterDialog } from "@/components/newsletters/EditNewsletterDialog";
+import { OpensReport } from "@/components/newsletters/OpensReport";
 import { PdfViewerDialog } from "@/components/newsletters/PdfViewerDialog";
 import { newsletterPdfUrl } from "@/lib/newsletterEditApi";
+import { useNewsletterOpens } from "@/lib/newsletterOpensApi";
 import { usePreviewNewsletter } from "@/lib/themeApi";
 import { format } from "date-fns";
 
@@ -27,6 +29,8 @@ export default function NewsletterDetail() {
   const { data: newsletter, isLoading: isNewsletterLoading } = useGetNewsletter(id, {
     query: { queryKey: getGetNewsletterQueryKey(id), enabled: !!id }
   });
+
+  const { data: opens } = useNewsletterOpens(id);
 
   const { data: emailLogs, isLoading: isLogsLoading } = useListEmailLogs(
     { newsletterId: id, page, pageSize: 10 },
@@ -138,7 +142,7 @@ export default function NewsletterDetail() {
         </DialogContent>
       </Dialog>
 
-      <div className="grid gap-4 md:grid-cols-3 mb-8">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 mb-8">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">Total Emails Sent</CardTitle>
@@ -170,6 +174,31 @@ export default function NewsletterDetail() {
             </div>
           </CardContent>
         </Card>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="text-sm font-medium">Opened</CardTitle>
+            <MailOpen className="h-4 w-4 text-muted-foreground" />
+          </CardHeader>
+          <CardContent>
+            {opens && opens.summary.openRate !== null ? (
+              <>
+                <div className="text-2xl font-bold">{opens.summary.openRate.toFixed(1)}%</div>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {opens.summary.opened} of {opens.summary.opened + opens.summary.notOpened} people
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="text-2xl font-bold">–</div>
+                {opens && <p className="mt-1 text-xs text-muted-foreground">not tracked yet</p>}
+              </>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      <div className="mb-8">
+        <OpensReport newsletterId={newsletter.id} />
       </div>
 
       <Card>

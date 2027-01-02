@@ -84,7 +84,7 @@ function detailsFor(entry: AuditLogEntry): string {
         return `${meta.succeeded ? "Details written" : "Didn't work"} (${meta.model})`;
       case "newsletter.send":
       case "newsletter.schedule_sent":
-        return `${meta.sent ?? 0} sent, ${meta.failed ?? 0} failed${meta.skipped ? `, ${meta.skipped} skipped` : ""}${meta.customRecipients ? " (custom recipients)" : ""}`;
+        return `${meta.sent ?? 0} sent, ${meta.failed ?? 0} failed${meta.skipped ? `, ${meta.skipped} skipped` : ""}${meta.reminder ? " (reminder to people who hadn't opened it)" : meta.customRecipients ? " (custom recipients)" : ""}`;
       case "employee.bulk_import":
         return `Replaced ${meta.replaced} with ${meta.added} (${meta.skipped} duplicate, ${meta.invalid} invalid)`;
       case "admin.login_failed":

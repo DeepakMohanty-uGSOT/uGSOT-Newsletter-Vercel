@@ -1,8 +1,9 @@
 import { Router, type IRouter } from "express";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
-import * as XLSX from "xlsx";
 import { db, employeesTable, emailLogsTable, newslettersTable } from "../../_lib/db/index.js";
 import { requireAuth } from "../middlewares/requireAuth.js";
+import { getOpens } from "../lib/emailOpens.js";
+import { EXCEL_TYPE, buildExcelFile, dateFormatter, fileSlug, type ExcelSheet } from "../lib/excelReport.js";
 
 const router: IRouter = Router();
 
@@ -92,6 +93,17 @@ async function buildEmployeeReport(id: number) {
       .orderBy(newslettersTable.scheduledAt),
   ]);
 
+  const opens = await getOpens(logs.map((log) => log.id));
+  // By newsletter, like "received": opening any one of its emails counts.
+  const tracked = new Set<number>();
+  const opened = new Set<number>();
+  for (const log of logs) {
+    const emailOpens = opens.get(log.id);
+    if (!emailOpens) continue;
+    tracked.add(log.newsletterId);
+    if (emailOpens.firstOpenedAt) opened.add(log.newsletterId);
+  }
+
   // Oldest first, so the second delivery of the same newsletter is the repeat.
   const received = new Set<number>();
   const repeatLogIds = new Set<number>();
@@ -136,12 +148,16 @@ async function buildEmployeeReport(id: number) {
       deliveryRate: attempts > 0 ? (delivered.length / attempts) * 100 : null,
       firstReceivedAt: delivered.at(-1)?.sentAt ?? null,
       lastReceivedAt: delivered[0]?.sentAt ?? null,
+      newslettersTracked: tracked.size,
+      newslettersOpened: opened.size,
     },
     history: logs.map(({ newsletterDeletedAt, errorMessage, ...log }) => ({
       ...log,
       newsletterDeleted: newsletterDeletedAt !== null,
       isRepeat: repeatLogIds.has(log.id),
       errorMessage: readableError(errorMessage),
+      /** Null if this email wasn't tracked. */
+      opens: opens.get(log.id) ?? null,
     })),
     notReceived,
     scheduled: scheduled
@@ -176,23 +192,6 @@ const REASON_LABELS: Record<MissedReason, string> = {
   not_included: "Not included in the send",
 };
 
-// Formats like "2026-09-07 15:30", which still sorts correctly in Excel. The
-// browser passes its own time zone so the file agrees with the page.
-function dateFormatter(tz: unknown): { zone: string; formatDate: (date: Date | null) => string } {
-  const options = { dateStyle: "short", timeStyle: "short" } as const;
-  let zone = "UTC";
-  let formatter = new Intl.DateTimeFormat("sv-SE", { ...options, timeZone: zone });
-  if (typeof tz === "string" && tz) {
-    try {
-      formatter = new Intl.DateTimeFormat("sv-SE", { ...options, timeZone: tz });
-      zone = tz;
-    } catch {
-      // Unknown time zone: stay on UTC, which the file says it's using.
-    }
-  }
-  return { zone, formatDate: (date) => (date ? formatter.format(date) : "") };
-}
-
 // The same report as an Excel workbook, one sheet per section.
 router.get("/employees/:id/report/export", requireAuth, async (req, res): Promise<void> => {
   const id = parseId(req.params.id);
@@ -204,12 +203,8 @@ router.get("/employees/:id/report/export", requireAuth, async (req, res): Promis
 
     const { employee, summary } = report;
     const { zone, formatDate } = dateFormatter(req.query.tz);
-    const workbook = XLSX.utils.book_new();
-    const addSheet = (name: string, rows: unknown[][], widths: number[]) => {
-      const sheet = XLSX.utils.aoa_to_sheet(rows);
-      sheet["!cols"] = widths.map((wch) => ({ wch }));
-      XLSX.utils.book_append_sheet(workbook, sheet, name);
-    };
+    const sheets: ExcelSheet[] = [];
+    const addSheet = (name: string, rows: unknown[][], widths: number[]) => sheets.push({ name, rows, widths });
 
     addSheet("Summary", [
       ["Employee", employee.employeeName],
@@ -223,6 +218,7 @@ router.get("/employees/:id/report/export", requireAuth, async (req, res): Promis
       ["Of those, repeats", summary.repeatEmails],
       ["Failed deliveries", summary.emailsFailed],
       ["Delivery rate", summary.deliveryRate === null ? "No emails yet" : `${summary.deliveryRate.toFixed(1)}%`],
+      ["Newsletters opened", summary.newslettersTracked > 0 ? `${summary.newslettersOpened} of ${summary.newslettersTracked} tracked` : "Not tracked yet"],
       ["First newsletter", formatDate(summary.firstReceivedAt)],
       ["Latest newsletter", formatDate(summary.lastReceivedAt)],
       [],
@@ -231,15 +227,18 @@ router.get("/employees/:id/report/export", requireAuth, async (req, res): Promis
     ], [26, 40]);
 
     addSheet("Newsletter history", [
-      ["Date", "Newsletter", "Topic", "Status", "Details"],
+      ["Date", "Newsletter", "Topic", "Status", "Opened", "First opened", "Times opened", "Details"],
       ...report.history.map((log) => [
         formatDate(log.sentAt),
         log.title,
         log.topic,
         STATUS_LABELS[log.status] ?? log.status,
+        log.status !== "sent" ? "" : !log.opens ? "Not tracked" : log.opens.firstOpenedAt ? "Yes" : "No",
+        formatDate(log.opens?.firstOpenedAt ?? null),
+        log.opens?.openCount ?? "",
         log.errorMessage ?? (log.isRepeat ? "Sent again" : ""),
       ]),
-    ], [18, 36, 24, 10, 50]);
+    ], [18, 36, 24, 10, 12, 18, 13, 50]);
 
     addSheet("Not received", [
       ["Date", "Newsletter", "Topic", "Reason"],
@@ -253,15 +252,14 @@ router.get("/employees/:id/report/export", requireAuth, async (req, res): Promis
       ], [18, 36, 24]);
     }
 
-    const buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Buffer;
-    const slug = employee.employeeName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || String(id);
+    const slug = fileSlug(employee.employeeName) || String(id);
 
-    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Type", EXCEL_TYPE);
     res.setHeader(
       "Content-Disposition",
       `attachment; filename="employee-report-${slug}-${formatDate(new Date()).slice(0, 10)}.xlsx"`,
     );
-    res.send(buffer);
+    res.send(buildExcelFile(sheets));
   } catch (err) {
     req.log.error({ err, id }, "Failed to export employee report");
     res.status(500).json({ error: "Failed to export this employee's report" });

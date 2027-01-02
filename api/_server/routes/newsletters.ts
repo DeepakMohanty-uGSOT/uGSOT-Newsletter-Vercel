@@ -5,6 +5,14 @@ import { db, newslettersTable, employeesTable, emailLogsTable, themesTable } fro
 import { eq, ne, count, sql, desc, and, isNull, isNotNull, lt, lte, inArray } from "drizzle-orm";
 import { requireAuth } from "../middlewares/requireAuth.js";
 import { logAudit } from "../lib/auditLog.js";
+import {
+  addOpenTracker,
+  countOpens,
+  getNewsletterOpens,
+  getPublicUrl,
+  isOpenTrackingReady,
+  startTracking,
+} from "../lib/emailOpens.js";
 import { logger } from "../lib/logger.js";
 import { randomUUID } from "crypto";
 
@@ -430,9 +438,15 @@ async function sendNewsletterEmails(
   newsletterId: number,
   newsletter: { title: string; topic: string; description: string | null; pdfUrl: string },
   theme: ThemeLike,
-  options: { customEmails?: string[]; includeAlreadySent?: boolean } = {}
+  options: {
+    customEmails?: string[];
+    includeAlreadySent?: boolean;
+    isReminder?: boolean;
+    /** Where mail apps can reach this website. Without it, opens aren't tracked. */
+    publicUrl?: string | null;
+  } = {}
 ): Promise<{ sent: number; failed: number; skipped: number }> {
-  const { customEmails, includeAlreadySent = false } = options;
+  const { customEmails, includeAlreadySent = false, isReminder = false, publicUrl } = options;
   const RESEND_API_KEY = process.env.RESEND_API_KEY ?? "";
   const FROM_EMAIL = process.env.FROM_EMAIL ?? "newsletter@ugsot.com";
 
@@ -525,13 +539,18 @@ async function sendNewsletterEmails(
   // -----------------------------------------------------------------------
   const CONCURRENCY = 10;
 
+  const trackingUrl = publicUrl && (await isOpenTrackingReady()) ? publicUrl : null;
+  if (!trackingUrl) logger.warn({ newsletterId, publicUrl }, "Sending without open tracking");
+
   async function sendOne(recipient: { employeeEmail: string; employeeName: string }): Promise<void> {
     try {
+      const html = buildEmailHtml(recipient.employeeName, recipient.employeeEmail, newsletter, theme);
+      const openToken = randomUUID();
       const emailPayload: ResendEmailPayload = {
         from: FROM_EMAIL,
         to: [recipient.employeeEmail],
-        subject: `uGSOT Newsletter | ${newsletter.topic}`,
-        html: buildEmailHtml(recipient.employeeName, recipient.employeeEmail, newsletter, theme),
+        subject: `${isReminder ? "Reminder: " : ""}uGSOT Newsletter | ${newsletter.topic}`,
+        html: trackingUrl ? addOpenTracker(html, trackingUrl, openToken) : html,
         // Only spread attachments when the PDF was successfully downloaded
         ...(pdfAttachment ? { attachments: [pdfAttachment] } : {}),
       };
@@ -560,12 +579,16 @@ async function sendNewsletterEmails(
       if (response.ok) {
         logger.info({ newsletterId, recipient: recipient.employeeEmail, responseBody }, "Resend email response received");
         if (responseBody.id) {
-          await db.insert(emailLogsTable).values({
-            employeeEmail: recipient.employeeEmail,
-            newsletterId,
-            deliveryStatus: "sent",
-          });
+          const [log] = await db
+            .insert(emailLogsTable)
+            .values({
+              employeeEmail: recipient.employeeEmail,
+              newsletterId,
+              deliveryStatus: "sent",
+            })
+            .returning({ id: emailLogsTable.id });
           sent++;
+          if (trackingUrl) await startTracking(log.id, openToken);
         } else {
           const errorMessage = "No email ID returned from Resend";
           logger.error(
@@ -651,7 +674,17 @@ router.get("/newsletters", requireAuth, async (req, res): Promise<void> => {
       db.select({ count: count() }).from(newslettersTable).where(isNull(newslettersTable.deletedAt)),
     ]);
 
-    res.json({ newsletters, total: Number(total), page: pageNum, pageSize: size });
+    const opens = await countOpens(newsletters.map((newsletter) => newsletter.id));
+    res.json({
+      newsletters: newsletters.map((newsletter) => ({
+        ...newsletter,
+        trackedPeople: opens.get(newsletter.id)?.tracked ?? 0,
+        openedPeople: opens.get(newsletter.id)?.opened ?? 0,
+      })),
+      total: Number(total),
+      page: pageNum,
+      pageSize: size,
+    });
   } catch (err) {
     req.log.error({ err }, "Failed to get newsletters");
     res.status(500).json({ error: "Failed to get newsletters" });
@@ -1073,15 +1106,34 @@ router.post("/newsletters/:id/send", requireAuth, async (req, res): Promise<void
     .where(and(eq(newslettersTable.id, id), isNull(newslettersTable.deletedAt)));
   if (!newsletter) { res.status(404).json({ error: "Newsletter not found" }); return; }
 
-  const { emails, includeAlreadySent } = (req.body ?? {}) as { emails?: string[]; includeAlreadySent?: boolean };
-  const cleanEmails = emails?.filter((e) => typeof e === "string" && e.trim().length > 0);
+  const { emails, includeAlreadySent, onlyNotOpened } = (req.body ?? {}) as {
+    emails?: string[];
+    includeAlreadySent?: boolean;
+    /** Sends it again, as a reminder, to the people who haven't opened it. */
+    onlyNotOpened?: boolean;
+  };
+  const isReminder = onlyNotOpened === true;
+  let cleanEmails = emails?.filter((e) => typeof e === "string" && e.trim().length > 0);
+  if (isReminder) {
+    // Worked out here rather than in the browser, where the list may be old. An
+    // empty list mustn't reach the sender: to that, it means everyone.
+    cleanEmails = (await getNewsletterOpens(id))
+      .filter((person) => person.status === "not_opened" && person.employeeId !== null)
+      .map((person) => person.email);
+    if (cleanEmails.length === 0) {
+      res.json({ sent: 0, failed: 0, total: 0, skipped: 0 });
+      return;
+    }
+  }
 
   req.log.info({ newsletterId: id, customEmails: cleanEmails?.length ?? 0 }, "Starting newsletter send");
 
   const theme = await getEffectiveTheme(newsletter);
   const { sent, failed, skipped } = await sendNewsletterEmails(id, newsletter, theme, {
     customEmails: cleanEmails,
-    includeAlreadySent: includeAlreadySent === true,
+    includeAlreadySent: isReminder || includeAlreadySent === true,
+    isReminder,
+    publicUrl: getPublicUrl(req.headers),
   });
   const total = sent + failed;
   req.log.info({ newsletterId: id, sent, failed, skipped }, "Newsletter send complete");
@@ -1102,7 +1154,14 @@ router.post("/newsletters/:id/send", requireAuth, async (req, res): Promise<void
     targetType: "newsletter",
     targetId: id,
     targetLabel: newsletter.title,
-    metadata: { sent, failed, total, skipped, customRecipients: Boolean(cleanEmails && cleanEmails.length > 0) },
+    metadata: {
+      sent,
+      failed,
+      total,
+      skipped,
+      customRecipients: Boolean(cleanEmails && cleanEmails.length > 0),
+      ...(isReminder && { reminder: true }),
+    },
   });
 
   res.json({ sent, failed, total, skipped });
@@ -1271,7 +1330,10 @@ router.post("/newsletters/cron/send-scheduled", async (req, res): Promise<void> 
       }
 
       const theme = await getEffectiveTheme(claimed);
-      const { sent, failed, skipped } = await sendNewsletterEmails(id, claimed, theme, { customEmails });
+      const { sent, failed, skipped } = await sendNewsletterEmails(id, claimed, theme, {
+        customEmails,
+        publicUrl: getPublicUrl(req.headers),
+      });
 
       await db
         .update(newslettersTable)

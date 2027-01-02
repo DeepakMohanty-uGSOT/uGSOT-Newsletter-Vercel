@@ -626,6 +626,11 @@ export default function Newsletters() {
                         {newsletter.totalFailed ? (
                           <span className="text-destructive ml-2 font-medium">({newsletter.totalFailed} Failed)</span>
                         ) : null}
+                        {newsletter.trackedPeople ? (
+                          <div className="text-xs text-muted-foreground">
+                            {newsletter.openedPeople ?? 0} of {newsletter.trackedPeople} opened
+                          </div>
+                        ) : null}
                       </div>
                     </TableCell>
                     <TableCell className="text-right pr-6">

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useParams, Link } from "wouter";
 import { useHistoryState } from "wouter/use-browser-location";
 import { format, startOfMonth, subMonths } from "date-fns";
-import { AlertCircle, ChevronLeft, Download, Gauge, Mail, Newspaper, Search, Send, UserPlus } from "lucide-react";
+import { AlertCircle, ChevronLeft, Download, Mail, MailOpen, Newspaper, Search, Send, UserPlus } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { Badge } from "@/components/ui/badge";
@@ -125,6 +125,7 @@ function Overview({ report }: { report: EmployeeReport }) {
     ["Added to the list", formatDay(employee.createdAt)],
     ["First newsletter", summary.firstReceivedAt ? formatDay(summary.firstReceivedAt) : "None yet"],
     ["Latest newsletter", summary.lastReceivedAt ? formatDay(summary.lastReceivedAt) : "None yet"],
+    ["Delivery rate", summary.deliveryRate === null ? "No emails yet" : `${summary.deliveryRate.toFixed(1)}%`],
     ["Not received", String(notReceived.length)],
     ["Scheduled for them", String(scheduled.length)],
   ];
@@ -151,6 +152,26 @@ function NewsletterCell({ id, title, topic, deleted }: { id: number; title: stri
         <Link href={`/newsletters/${id}`} className="font-medium hover:underline">{title}</Link>
       )}
       <div className="text-xs text-muted-foreground">{topic}</div>
+    </TableCell>
+  );
+}
+
+function OpenedCell({ status, opens }: EmployeeReportSend) {
+  const opened = opens?.firstOpenedAt;
+  return (
+    <TableCell className="whitespace-nowrap">
+      {status !== "sent" ? (
+        <span className="text-muted-foreground">–</span>
+      ) : !opens ? (
+        <span className="text-sm text-muted-foreground">Not tracked</span>
+      ) : opened ? (
+        <>
+          {formatDayTime(opened)}
+          {opens.openCount > 1 && <div className="text-xs text-muted-foreground">{opens.openCount} times in total</div>}
+        </>
+      ) : (
+        "Not opened"
+      )}
     </TableCell>
   );
 }
@@ -207,12 +228,13 @@ function HistoryTable({ history }: { history: EmployeeReportSend[] }) {
               <TableHead>Newsletter</TableHead>
               <TableHead>Date</TableHead>
               <TableHead>Status</TableHead>
+              <TableHead>First opened</TableHead>
               <TableHead>Details</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {visible.length === 0 ? (
-              <EmptyRow colSpan={4}>
+              <EmptyRow colSpan={5}>
                 {history.length === 0 ? "No newsletters have been sent to this employee yet." : "Nothing matches these filters."}
               </EmptyRow>
             ) : (
@@ -221,6 +243,7 @@ function HistoryTable({ history }: { history: EmployeeReportSend[] }) {
                   <NewsletterCell id={log.newsletterId} title={log.title} topic={log.topic} deleted={log.newsletterDeleted} />
                   <TableCell className="whitespace-nowrap">{formatDayTime(log.sentAt)}</TableCell>
                   <TableCell><Badge variant={STATUS[log.status].variant}>{STATUS[log.status].label}</Badge></TableCell>
+                  <OpenedCell {...log} />
                   <TableCell className="min-w-[160px] max-w-sm break-words text-sm text-muted-foreground">
                     {log.errorMessage ?? (log.isRepeat ? "Sent again" : "–")}
                   </TableCell>
@@ -343,10 +366,10 @@ export default function EmployeeDetail() {
           alert={summary.emailsFailed > 0}
         />
         <StatCard
-          title="Delivery rate"
-          value={summary.deliveryRate === null ? "–" : `${summary.deliveryRate.toFixed(1)}%`}
-          note={summary.deliveryRate === null ? "no emails yet" : "of emails sent without an error"}
-          icon={Gauge}
+          title="Newsletters opened"
+          value={summary.newslettersTracked === 0 ? "–" : summary.newslettersOpened}
+          note={summary.newslettersTracked === 0 ? "not tracked yet" : `of ${summary.newslettersTracked} tracked`}
+          icon={MailOpen}
         />
       </div>
 
