@@ -20,6 +20,16 @@ export interface EmployeeReportSend {
   opens: { firstOpenedAt: string | null; lastOpenedAt: string | null; openCount: number } | null;
 }
 
+export interface EmployeeReportOpened {
+  newsletterId: number;
+  title: string;
+  topic: string;
+  newsletterDeleted: boolean;
+  firstOpenedAt: string;
+  lastOpenedAt: string;
+  openCount: number;
+}
+
 export interface EmployeeReportMissed {
   newsletterId: number;
   title: string;
@@ -44,6 +54,8 @@ export interface EmployeeReport {
     newslettersOpened: number;
   };
   history: EmployeeReportSend[];
+  /** One entry per newsletter, however many of its emails they opened. Latest first. */
+  opened: EmployeeReportOpened[];
   notReceived: EmployeeReportMissed[];
   scheduled: { newsletterId: number; title: string; topic: string; scheduledAt: string }[];
 }

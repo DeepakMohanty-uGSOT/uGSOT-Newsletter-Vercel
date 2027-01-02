@@ -318,7 +318,8 @@ export default function EmployeeDetail() {
     );
   }
 
-  const { employee, summary, history, notReceived, scheduled } = report;
+  const { employee, summary, history, opened, notReceived, scheduled } = report;
+  const notTracked = summary.newslettersReceived - summary.newslettersTracked;
 
   return (
     <AppLayout>
@@ -368,7 +369,11 @@ export default function EmployeeDetail() {
         <StatCard
           title="Newsletters opened"
           value={summary.newslettersTracked === 0 ? "–" : summary.newslettersOpened}
-          note={summary.newslettersTracked === 0 ? "not tracked yet" : `of ${summary.newslettersTracked} tracked`}
+          note={
+            summary.newslettersTracked === 0
+              ? "not tracked yet"
+              : `of ${summary.newslettersReceived} received${notTracked > 0 ? ` (${notTracked} not tracked)` : ""}`
+          }
           icon={MailOpen}
         />
       </div>
@@ -393,6 +398,7 @@ export default function EmployeeDetail() {
         <div className="mb-3 overflow-x-auto">
           <TabsList>
             <TabsTrigger value="history">History ({history.length})</TabsTrigger>
+            <TabsTrigger value="opened">Opened ({opened.length})</TabsTrigger>
             <TabsTrigger value="missed">Not received ({notReceived.length})</TabsTrigger>
             <TabsTrigger value="scheduled">Scheduled ({scheduled.length})</TabsTrigger>
           </TabsList>
@@ -400,6 +406,41 @@ export default function EmployeeDetail() {
 
         <TabsContent value="history">
           <HistoryTable history={history} />
+        </TabsContent>
+
+        <TabsContent value="opened">
+          <p className="mb-4 text-sm text-muted-foreground">
+            Newsletters whose email this employee opened.
+            {notTracked > 0 && " Ones sent before open tracking was switched on can't be included."}
+          </p>
+          <div className="rounded-md border">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Newsletter</TableHead>
+                  <TableHead>First opened</TableHead>
+                  <TableHead>Last opened</TableHead>
+                  <TableHead>Times opened</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {opened.length === 0 ? (
+                  <EmptyRow colSpan={4}>
+                    {summary.newslettersTracked === 0 ? "None of their emails have been tracked yet." : "They haven't opened any newsletter yet."}
+                  </EmptyRow>
+                ) : (
+                  opened.map((nl) => (
+                    <TableRow key={nl.newsletterId}>
+                      <NewsletterCell id={nl.newsletterId} title={nl.title} topic={nl.topic} deleted={nl.newsletterDeleted} />
+                      <TableCell className="whitespace-nowrap">{formatDayTime(nl.firstOpenedAt)}</TableCell>
+                      <TableCell className="whitespace-nowrap">{formatDayTime(nl.lastOpenedAt)}</TableCell>
+                      <TableCell>{nl.openCount}</TableCell>
+                    </TableRow>
+                  ))
+                )}
+              </TableBody>
+            </Table>
+          </div>
         </TabsContent>
 
         <TabsContent value="missed">

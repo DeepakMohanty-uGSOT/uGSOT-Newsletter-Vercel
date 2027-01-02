@@ -10,6 +10,16 @@ const router: IRouter = Router();
 // Why a newsletter that went out isn't in someone's inbox.
 type MissedReason = "failed" | "pending" | "before_added" | "not_included";
 
+interface OpenedNewsletter {
+  newsletterId: number;
+  title: string;
+  topic: string;
+  newsletterDeleted: boolean;
+  firstOpenedAt: Date;
+  lastOpenedAt: Date;
+  openCount: number;
+}
+
 // Resend's rejections are stored as the raw JSON it returned. Only the
 // message inside is useful to a reader.
 function readableError(raw: string | null): string | null {
@@ -96,13 +106,25 @@ async function buildEmployeeReport(id: number) {
   const opens = await getOpens(logs.map((log) => log.id));
   // By newsletter, like "received": opening any one of its emails counts.
   const tracked = new Set<number>();
-  const opened = new Set<number>();
+  const openedById = new Map<number, OpenedNewsletter>();
   for (const log of logs) {
     const emailOpens = opens.get(log.id);
     if (!emailOpens) continue;
     tracked.add(log.newsletterId);
-    if (emailOpens.firstOpenedAt) opened.add(log.newsletterId);
+    const { firstOpenedAt, lastOpenedAt, openCount } = emailOpens;
+    if (!firstOpenedAt || !lastOpenedAt) continue;
+    const other = openedById.get(log.newsletterId);
+    openedById.set(log.newsletterId, {
+      newsletterId: log.newsletterId,
+      title: log.title,
+      topic: log.topic,
+      newsletterDeleted: log.newsletterDeletedAt !== null,
+      firstOpenedAt: other && other.firstOpenedAt < firstOpenedAt ? other.firstOpenedAt : firstOpenedAt,
+      lastOpenedAt: other && other.lastOpenedAt > lastOpenedAt ? other.lastOpenedAt : lastOpenedAt,
+      openCount: openCount + (other?.openCount ?? 0),
+    });
   }
+  const opened = [...openedById.values()].sort((a, b) => b.lastOpenedAt.getTime() - a.lastOpenedAt.getTime());
 
   // Oldest first, so the second delivery of the same newsletter is the repeat.
   const received = new Set<number>();
@@ -149,7 +171,7 @@ async function buildEmployeeReport(id: number) {
       firstReceivedAt: delivered.at(-1)?.sentAt ?? null,
       lastReceivedAt: delivered[0]?.sentAt ?? null,
       newslettersTracked: tracked.size,
-      newslettersOpened: opened.size,
+      newslettersOpened: opened.length,
     },
     history: logs.map(({ newsletterDeletedAt, errorMessage, ...log }) => ({
       ...log,
@@ -159,6 +181,7 @@ async function buildEmployeeReport(id: number) {
       /** Null if this email wasn't tracked. */
       opens: opens.get(log.id) ?? null,
     })),
+    opened,
     notReceived,
     scheduled: scheduled
       .filter((nl) => !received.has(nl.newsletterId) && isScheduledFor(nl.recipients, email))
@@ -218,7 +241,8 @@ router.get("/employees/:id/report/export", requireAuth, async (req, res): Promis
       ["Of those, repeats", summary.repeatEmails],
       ["Failed deliveries", summary.emailsFailed],
       ["Delivery rate", summary.deliveryRate === null ? "No emails yet" : `${summary.deliveryRate.toFixed(1)}%`],
-      ["Newsletters opened", summary.newslettersTracked > 0 ? `${summary.newslettersOpened} of ${summary.newslettersTracked} tracked` : "Not tracked yet"],
+      ["Newsletters opened", summary.newslettersTracked > 0 ? `${summary.newslettersOpened} of ${summary.newslettersReceived} received` : "Not tracked yet"],
+      ["Newsletters not tracked", summary.newslettersReceived - summary.newslettersTracked],
       ["First newsletter", formatDate(summary.firstReceivedAt)],
       ["Latest newsletter", formatDate(summary.lastReceivedAt)],
       [],
@@ -239,6 +263,13 @@ router.get("/employees/:id/report/export", requireAuth, async (req, res): Promis
         log.errorMessage ?? (log.isRepeat ? "Sent again" : ""),
       ]),
     ], [18, 36, 24, 10, 12, 18, 13, 50]);
+
+    if (report.opened.length > 0) {
+      addSheet("Opened", [
+        ["Newsletter", "Topic", "First opened", "Last opened", "Times opened"],
+        ...report.opened.map((nl) => [nl.title, nl.topic, formatDate(nl.firstOpenedAt), formatDate(nl.lastOpenedAt), nl.openCount]),
+      ], [36, 24, 18, 18, 13]);
+    }
 
     addSheet("Not received", [
       ["Date", "Newsletter", "Topic", "Reason"],
