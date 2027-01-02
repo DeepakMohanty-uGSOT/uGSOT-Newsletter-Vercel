@@ -5,6 +5,8 @@ import {
   useDeleteNewsletter,
   useSendNewsletter,
   useListEmployees,
+  useGetMe,
+  getGetMeQueryKey,
   getListEmployeesQueryKey,
   getListNewslettersQueryKey,
   listEmailLogs,
@@ -29,7 +31,10 @@ import { EditNewsletterDialog } from "@/components/newsletters/EditNewsletterDia
 import { FillWithAi } from "@/components/newsletters/FillWithAi";
 import { PdfViewerDialog } from "@/components/newsletters/PdfViewerDialog";
 import { newsletterPdfUrl } from "@/lib/newsletterEditApi";
+import { useAiFill } from "@/hooks/use-ai-fill";
+import { useNewsletterDraft } from "@/hooks/use-newsletter-draft";
 import { useUploadNewsletter } from "@/hooks/use-upload";
+import { EMPTY_DRAFT, type NewsletterDraft } from "@/lib/newsletterDraft";
 import { useListThemes } from "@/lib/themeApi";
 import { useListDeletedNewsletters, useRestoreNewsletter, usePermanentlyDeleteNewsletter, getListDeletedNewslettersQueryKey } from "@/lib/newsletterTrashApi";
 import {
@@ -135,10 +140,17 @@ export default function Newsletters() {
   );
 
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [uploadData, setUploadData] = useState({ title: "", topic: "", description: "" });
-  const [uploadThemeId, setUploadThemeId] = useState<string>("");
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const { data: themesData } = useListThemes();
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const { data: session } = useGetMe({ query: { queryKey: getGetMeQueryKey() } });
+  const { draft, setDraft, hasDraft } = useNewsletterDraft(session?.email);
+  const editDraft = (changes: Partial<NewsletterDraft>) => setDraft((current) => ({ ...current, ...changes }));
+  const aiFill = useAiFill({
+    pdf: draft.pdf,
+    details: draft,
+    onFill: (update) =>
+      setDraft((current) => (current.pdf === draft.pdf ? { ...current, ...update(current) } : current)),
+  });
 
   // Support deep-linking straight into the "New Newsletter" dialog, e.g.
   // from a dashboard quick action (/newsletters?new=1).
@@ -366,7 +378,7 @@ export default function Newsletters() {
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadData.title || !uploadData.topic || !uploadFile) {
+    if (!draft.title || !draft.topic || !draft.pdf) {
       toast({
         variant: "destructive",
         title: "Missing required fields",
@@ -376,24 +388,46 @@ export default function Newsletters() {
 
     try {
       await uploadNewsletter({
-        title: uploadData.title,
-        topic: uploadData.topic,
-        description: uploadData.description,
-        pdf: uploadFile,
-        themeId: uploadThemeId ? Number(uploadThemeId) : null,
+        title: draft.title,
+        topic: draft.topic,
+        description: draft.description,
+        pdf: draft.pdf,
+        themeId: draft.themeId ? Number(draft.themeId) : null,
       });
       
       toast({ title: "Newsletter uploaded successfully" });
       setUploadOpen(false);
-      setUploadData({ title: "", topic: "", description: "" });
-      setUploadFile(null);
-      setUploadThemeId("");
+      setDraft(EMPTY_DRAFT);
     } catch (error) {
       toast({
         variant: "destructive",
         title: "Upload Failed",
       });
     }
+  };
+
+  const handleUploadOpenChange = (open: boolean) => {
+    setUploadOpen(open);
+    setConfirmDiscard(false);
+    if (!open && hasDraft) {
+      toast({ title: "Saved as a draft", description: "You can carry on with it any time." });
+    }
+  };
+
+  const handleDiscardDraft = () => {
+    setDraft(EMPTY_DRAFT);
+    setUploadOpen(false);
+    setConfirmDiscard(false);
+    toast({ title: "Draft discarded" });
+  };
+
+  // A page can't type a file name into the browser's file box, but it can hand
+  // it the file itself: the draft's PDF when the form opens again.
+  const showDraftPdf = (input: HTMLInputElement | null) => {
+    if (!input || (input.files?.[0] ?? null) === draft.pdf) return;
+    const files = new DataTransfer();
+    if (draft.pdf) files.items.add(draft.pdf);
+    input.files = files.files;
   };
 
   return (
@@ -420,14 +454,7 @@ export default function Newsletters() {
             Recently Deleted
           </Button>
 
-        <Dialog
-          open={uploadOpen}
-          onOpenChange={(open) => {
-            setUploadOpen(open);
-            // The file box is empty again when the dialog reopens.
-            if (!open) setUploadFile(null);
-          }}
-        >
+        <Dialog open={uploadOpen} onOpenChange={handleUploadOpenChange}>
           <DialogTrigger asChild>
             <Button>
               <Plus className="mr-2 h-4 w-4" />
@@ -446,25 +473,26 @@ export default function Newsletters() {
                 <Label htmlFor="pdf">PDF File *</Label>
                 <Input 
                   id="pdf" 
+                  ref={showDraftPdf}
                   type="file" 
                   accept=".pdf" 
-                  onChange={(e) => setUploadFile(e.target.files?.[0] || null)} 
+                  onChange={(e) => editDraft({ pdf: e.target.files?.[0] ?? null })} 
                   required 
                 />
               </div>
               <FillWithAi
-                key={uploadFile ? `${uploadFile.name}-${uploadFile.size}-${uploadFile.lastModified}` : "none"}
-                pdf={uploadFile}
-                details={uploadData}
-                onChange={setUploadData}
+                key={draft.pdf ? `${draft.pdf.name}-${draft.pdf.size}-${draft.pdf.lastModified}` : "none"}
+                pdf={draft.pdf}
+                details={draft}
+                ai={aiFill}
               />
               <div className="space-y-2">
                 <Label htmlFor="title">Title *</Label>
                 <Input 
                   id="title" 
                   placeholder="uGSOT Newsletter – Issue 017 | December 2026"
-                  value={uploadData.title} 
-                  onChange={(e) => setUploadData({ ...uploadData, title: e.target.value })} 
+                  value={draft.title} 
+                  onChange={(e) => editDraft({ title: e.target.value })} 
                   required 
                 />
               </div>
@@ -472,8 +500,8 @@ export default function Newsletters() {
                 <Label htmlFor="topic">Topic *</Label>
                 <Input 
                   id="topic" 
-                  value={uploadData.topic} 
-                  onChange={(e) => setUploadData({ ...uploadData, topic: e.target.value })} 
+                  value={draft.topic} 
+                  onChange={(e) => editDraft({ topic: e.target.value })} 
                   required 
                 />
               </div>
@@ -482,13 +510,13 @@ export default function Newsletters() {
                 <Textarea 
                   id="description" 
                   rows={5}
-                  value={uploadData.description} 
-                  onChange={(e) => setUploadData({ ...uploadData, description: e.target.value })} 
+                  value={draft.description} 
+                  onChange={(e) => editDraft({ description: e.target.value })} 
                 />
               </div>
               <div className="space-y-2">
                 <Label htmlFor="theme">Email Theme</Label>
-                <Select value={uploadThemeId} onValueChange={setUploadThemeId}>
+                <Select value={draft.themeId} onValueChange={(themeId) => editDraft({ themeId })}>
                   <SelectTrigger id="theme">
                     <SelectValue placeholder="Use active theme (default)" />
                   </SelectTrigger>
@@ -501,7 +529,24 @@ export default function Newsletters() {
                   </SelectContent>
                 </Select>
               </div>
-              <DialogFooter>
+              <DialogFooter className="items-center gap-2 sm:space-x-0">
+                {confirmDiscard ? (
+                  <div className="flex flex-wrap items-center gap-2 sm:mr-auto">
+                    <span className="text-sm">Discard this draft?</span>
+                    <Button type="button" size="sm" variant="destructive" onClick={handleDiscardDraft}>Discard</Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => setConfirmDiscard(false)}>Keep</Button>
+                  </div>
+                ) : hasDraft ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="text-muted-foreground sm:mr-auto"
+                    disabled={isUploading}
+                    onClick={() => setConfirmDiscard(true)}
+                  >
+                    Discard draft
+                  </Button>
+                ) : null}
                 <Button type="submit" disabled={isUploading}>
                   {isUploading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
                   Upload
@@ -512,6 +557,21 @@ export default function Newsletters() {
         </Dialog>
         </div>
       </div>
+
+      {hasDraft && !uploadOpen && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-md border bg-secondary/30 p-3">
+          <div className="min-w-0 text-sm">
+            <p className="break-words font-medium">Draft: {draft.title.trim() || draft.pdf?.name || "Untitled newsletter"}</p>
+            <p className="text-muted-foreground">
+              {aiFill.isReading ? "AI is still reading the PDF." : "Not uploaded yet. Saved in this browser only."}
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={() => setUploadOpen(true)}>
+            <Pencil />
+            Continue
+          </Button>
+        </div>
+      )}
 
       <Card>
         <CardContent className="p-0">
