@@ -184,7 +184,8 @@ export default function NewsletterDetail() {
               <>
                 <div className="text-2xl font-bold">{opens.summary.openRate.toFixed(1)}%</div>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  {opens.summary.opened} of {opens.summary.opened + opens.summary.notOpened} people
+                  {opens.summary.opened} of {opens.summary.sentTo} people
+                  {opens.summary.notTracked > 0 && ` (${opens.summary.notTracked} not tracked)`}
                 </p>
               </>
             ) : (

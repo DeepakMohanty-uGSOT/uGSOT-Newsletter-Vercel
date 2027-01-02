@@ -615,8 +615,8 @@ router.get("/newsletters", requireAuth, async (req, res): Promise<void> => {
     res.json({
       newsletters: newsletters.map((newsletter) => ({
         ...newsletter,
-        trackedPeople: opens.get(newsletter.id)?.tracked ?? 0,
-        openedPeople: opens.get(newsletter.id)?.opened ?? 0,
+        sentToPeople: opens.get(newsletter.id)?.sentTo ?? null,
+        openedPeople: opens.get(newsletter.id)?.opened ?? null,
       })),
       total: Number(total),
       page: pageNum,

@@ -27,7 +27,7 @@ export interface NewsletterOpens {
     opened: number;
     notOpened: number;
     notTracked: number;
-    /** Of the people whose email could be tracked. Null if there are none. */
+    /** Of everyone it was sent to. Null if nobody's email was tracked. */
     openRate: number | null;
   };
   people: PersonOpens[];

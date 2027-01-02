@@ -64,10 +64,16 @@ export interface Newsletter {
   lastSentByAdminEmail?: string | null;
   /** @nullable */
   lastSentAt?: string | null;
-  /** How many recipients' opens could be tracked. Only in the list of newsletters. */
-  trackedPeople?: number;
-  /** How many of those opened the email. */
-  openedPeople?: number;
+  /**
+   * How many people it was sent to. Only in the list of newsletters, and null if its opens weren't tracked.
+   * @nullable
+   */
+  sentToPeople?: number | null;
+  /**
+   * How many of those opened the email.
+   * @nullable
+   */
+  openedPeople?: number | null;
 }
 
 export interface NewsletterListResponse {

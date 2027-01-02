@@ -36,7 +36,7 @@ async function buildOpensReport(newsletterId: number) {
   const withStatus = (status: PersonOpens["status"]) => people.filter((person) => person.status === status).length;
   const opened = withStatus("opened");
   const notOpened = withStatus("not_opened");
-  const tracked = opened + notOpened;
+  const notTracked = withStatus("not_tracked");
   return {
     newsletter,
     trackingReady,
@@ -44,9 +44,9 @@ async function buildOpensReport(newsletterId: number) {
       sentTo: people.length,
       opened,
       notOpened,
-      notTracked: people.length - tracked,
-      /** Of the people whose email could be tracked. Null if there are none. */
-      openRate: tracked > 0 ? (opened / tracked) * 100 : null,
+      notTracked,
+      /** Of everyone it was sent to. Null if nobody's email was tracked. */
+      openRate: notTracked < people.length ? (opened / people.length) * 100 : null,
     },
     people,
   };

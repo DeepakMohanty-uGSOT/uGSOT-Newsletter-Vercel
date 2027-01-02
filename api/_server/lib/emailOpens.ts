@@ -103,21 +103,27 @@ export async function getOpens(emailLogIds: number[]): Promise<Map<number, Email
   return new Map((rows ?? []).map(({ emailLogId, ...opens }) => [emailLogId, opens]));
 }
 
-/** How many people could be tracked, and how many of those opened it, by newsletter id. */
-export async function countOpens(newsletterIds: number[]): Promise<Map<number, { tracked: number; opened: number }>> {
+/** How many people got a newsletter and how many of them opened it, by newsletter id. Leaves out newsletters that were never tracked. */
+export async function countOpens(newsletterIds: number[]): Promise<Map<number, { sentTo: number; opened: number }>> {
   if (newsletterIds.length === 0) return new Map();
   const person = sql`lower(trim(${emailLogsTable.employeeEmail}))`;
   const rows = await ifTableExists(
     db
       .select({
         newsletterId: emailLogsTable.newsletterId,
-        tracked: sql<number>`count(distinct ${person})::int`,
+        sentTo: sql<number>`count(distinct ${person})::int`,
         opened: sql<number>`(count(distinct ${person}) filter (where ${isNotNull(emailOpensTable.firstOpenedAt)}))::int`,
       })
-      .from(emailOpensTable)
-      .innerJoin(emailLogsTable, eq(emailLogsTable.id, emailOpensTable.emailLogId))
-      .where(sql`${emailLogsTable.newsletterId} = any(${sql.param(newsletterIds)}::int[])`)
-      .groupBy(emailLogsTable.newsletterId),
+      .from(emailLogsTable)
+      .leftJoin(emailOpensTable, eq(emailOpensTable.emailLogId, emailLogsTable.id))
+      .where(
+        and(
+          sql`${emailLogsTable.newsletterId} = any(${sql.param(newsletterIds)}::int[])`,
+          eq(emailLogsTable.deliveryStatus, "sent"),
+        ),
+      )
+      .groupBy(emailLogsTable.newsletterId)
+      .having(sql`count(${emailOpensTable.emailLogId}) > 0`),
   );
   return new Map((rows ?? []).map(({ newsletterId, ...counts }) => [newsletterId, counts]));
 }
