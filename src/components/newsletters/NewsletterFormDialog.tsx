@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { FileText, FileUp, Loader2 } from "lucide-react";
 import { FillWithAi } from "@/components/newsletters/FillWithAi";
+import { PdfCompressor } from "@/components/newsletters/PdfCompressor";
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -21,8 +22,12 @@ import { useNewsletterForm } from "@/hooks/use-newsletter-form";
 import { useToast } from "@/hooks/use-toast";
 import { useUploadNewsletter } from "@/hooks/use-upload";
 import { describeDraftError, useSaveDraft, type SavedDraft } from "@/lib/newsletterDraftsApi";
+import { formatFileSize } from "@/lib/pdfCompression";
 import { useListThemes } from "@/lib/themeApi";
 import { unsavedSlot, type NewsletterForm } from "@/lib/unsavedNewsletter";
+import { cn } from "@/lib/utils";
+
+type Step = "pdf" | "preview" | "details";
 
 interface NewsletterFormDialogProps {
   adminEmail: string;
@@ -40,12 +45,21 @@ export function NewsletterFormDialog({ adminEmail, draft, onClose, onUploaded }:
   const saveMutation = useSaveDraft();
   const { form, setForm, isLoading, hasChanges, pdfChanged, wasRestored, pdfMissing, startOver, forget } =
     useNewsletterForm(unsavedSlot(adminEmail, draft?.id), draft);
-  const edit = (changes: Partial<NewsletterForm>) => setForm((current) => ({ ...current, ...changes }));
   const ai = useAiFill({
     pdf: form.pdf,
     details: form,
     onFill: (update) => setForm((current) => (current.pdf === form.pdf ? { ...current, ...update(current) } : current)),
   });
+
+  // Null until someone moves between the steps: a new newsletter starts with its
+  // PDF, one that was already begun with its details.
+  const [chosenStep, setStep] = useState<Step | null>(null);
+  const step = chosenStep ?? (draft || hasChanges ? "details" : "pdf");
+
+  const edit = (changes: Partial<NewsletterForm>) => {
+    setForm((current) => ({ ...current, ...changes }));
+    setStep("details"); // Emptying the last field mustn't lead back to the PDF.
+  };
 
   const [isAsking, setIsAsking] = useState(false);
   const [saveWhenRead, setSaveWhenRead] = useState(false);
@@ -90,7 +104,11 @@ export function NewsletterFormDialog({ adminEmail, draft, onClose, onUploaded }:
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.title || !form.topic || !form.pdf) {
+    if (!form.pdf) {
+      toast({ variant: "destructive", title: "Add a PDF first" });
+      return;
+    }
+    if (!form.title || !form.topic) {
       toast({ variant: "destructive", title: "Missing required fields" });
       return;
     }
@@ -113,21 +131,12 @@ export function NewsletterFormDialog({ adminEmail, draft, onClose, onUploaded }:
     onUploaded?.();
   };
 
-  // A page can't type a file name into the browser's file box, but it can hand
-  // it the file itself: a PDF that was chosen earlier.
-  const showPdf = (input: HTMLInputElement | null) => {
-    if (!input || (input.files?.[0] ?? null) === form.pdf) return;
-    const files = new DataTransfer();
-    if (form.pdf) files.items.add(form.pdf);
-    input.files = files.files;
-  };
-
   const savingLabel = saveWhenRead ? "Waiting for AI..." : "Saving...";
 
   return (
     <>
       <Dialog open onOpenChange={(open) => { if (!open) handleClose(); }}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto">
+        <DialogContent className={cn("max-h-[90vh] overflow-y-auto", step === "preview" && "max-w-7xl")}>
           <DialogHeader>
             <DialogTitle>{draft ? "Edit Draft" : "Upload Newsletter"}</DialogTitle>
             <DialogDescription>
@@ -141,36 +150,65 @@ export function NewsletterFormDialog({ adminEmail, draft, onClose, onUploaded }:
               <Loader2 className="h-4 w-4 animate-spin" />
               Opening...
             </p>
+          ) : step !== "details" ? (
+            <div className="space-y-4 pt-2">
+              <Steps current={step} />
+              <PdfCompressor
+                isPreviewing={step === "preview"}
+                onPreviewingChange={(isPreviewing) => setStep(isPreviewing ? "preview" : "pdf")}
+                onDone={(pdf) => edit({ pdf })}
+              />
+              {step === "pdf" && (
+                <div className="border-t pt-3 text-center">
+                  <Button type="button" variant="link" className="text-muted-foreground" onClick={() => setStep("details")}>
+                    {form.pdf ? `Keep ${form.pdf.name}` : "Add the PDF later"}
+                  </Button>
+                </div>
+              )}
+            </div>
           ) : (
-            <form onSubmit={handleUpload} className="pt-4">
+            <form onSubmit={handleUpload} className="space-y-4 pt-2">
+              <Steps current={step} />
               {/* What's typed while saving or uploading wouldn't be part of it. */}
               <fieldset disabled={isSaving || isUploading} className="min-w-0 space-y-4">
                 {wasRestored && (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-secondary/30 p-3">
                     <p className="text-sm text-muted-foreground">We brought back what you hadn't saved last time.</p>
-                    <Button type="button" variant="outline" size="sm" onClick={startOver}>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        startOver();
+                        setStep(null);
+                      }}
+                    >
                       {draft ? "Undo changes" : "Start fresh"}
                     </Button>
                   </div>
                 )}
                 <div className="space-y-2">
-                  <Label htmlFor="pdf">PDF File *</Label>
-                  <Input
-                    id="pdf"
-                    ref={showPdf}
-                    type="file"
-                    accept=".pdf"
-                    onChange={(e) => {
-                      const chosen = e.target.files?.[0];
-                      // Cancelling the file window keeps the PDF that was there.
-                      if (chosen) edit({ pdf: chosen });
-                      else showPdf(e.target);
-                    }}
-                    required
-                  />
+                  <p className="text-sm font-medium leading-none">PDF File *</p>
+                  <div className="flex flex-wrap items-center gap-3 rounded-md border p-3">
+                    <FileText className="h-5 w-5 shrink-0 text-muted-foreground" />
+                    <div className="min-w-0 flex-1 text-sm">
+                      {form.pdf ? (
+                        <>
+                          <p className="break-words font-medium">{form.pdf.name}</p>
+                          <p className="text-muted-foreground">{formatFileSize(form.pdf.size)}</p>
+                        </>
+                      ) : (
+                        <p className="text-muted-foreground">No PDF yet</p>
+                      )}
+                    </div>
+                    <Button type="button" variant="outline" size="sm" onClick={() => setStep("pdf")}>
+                      <FileUp />
+                      {form.pdf ? "Change PDF" : "Add PDF"}
+                    </Button>
+                  </div>
                   {pdfMissing && (
                     <p className="text-sm text-destructive">
-                      Couldn't load {draft?.pdfName}. It's still in the draft: close this and try again, or choose a PDF.
+                      Couldn't load {draft?.pdfName}. It's still in the draft: close this and try again, or add a PDF.
                     </p>
                   )}
                 </div>
@@ -260,5 +298,35 @@ export function NewsletterFormDialog({ adminEmail, draft, onClose, onUploaded }:
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+const STEPS: { step: Step; label: string }[] = [
+  { step: "pdf", label: "Compress" },
+  { step: "preview", label: "Preview" },
+  { step: "details", label: "Details" },
+];
+
+function Steps({ current }: { current: Step }) {
+  return (
+    <ol className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+      {STEPS.map(({ step, label }, i) => (
+        <li
+          key={step}
+          aria-current={step === current ? "step" : undefined}
+          className={cn("flex items-center gap-2", step === current ? "font-medium" : "text-muted-foreground")}
+        >
+          <span
+            className={cn(
+              "flex h-6 w-6 items-center justify-center rounded-full border text-xs",
+              step === current && "border-primary bg-primary text-primary-foreground",
+            )}
+          >
+            {i + 1}
+          </span>
+          {label}
+        </li>
+      ))}
+    </ol>
   );
 }

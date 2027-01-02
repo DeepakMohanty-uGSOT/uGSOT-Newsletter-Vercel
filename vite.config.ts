@@ -10,6 +10,9 @@ export default defineConfig({
       "@": path.resolve(import.meta.dirname, "src"),
     },
   },
+  // Only the PDF compressor's worker uses it, so the dev server wouldn't notice it
+  // until the first PDF is chosen, and would then reload the page and lose the PDF.
+  optimizeDeps: { include: ["pdf-lib"] },
   build: {
     outDir: "dist/public",
     emptyOutDir: true,
