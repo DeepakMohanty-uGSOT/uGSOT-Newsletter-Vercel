@@ -11,6 +11,7 @@ import Settings from "./pages/Settings";
 import Employees from "./pages/Employees";
 import EmployeeDetail from "./pages/EmployeeDetail";
 import Newsletters from "./pages/Newsletters";
+import NewsletterDrafts from "./pages/NewsletterDrafts";
 import NewsletterDetail from "./pages/NewsletterDetail";
 import EmailLogs from "./pages/EmailLogs";
 import ChangePassword from "./pages/ChangePassword";
@@ -31,6 +32,7 @@ function Router() {
       <Route path="/employees" component={Employees} />
       <Route path="/employees/:id" component={EmployeeDetail} />
       <Route path="/newsletters" component={Newsletters} />
+      <Route path="/newsletters/drafts" component={NewsletterDrafts} />
       <Route path="/newsletters/:id" component={NewsletterDetail} />
       <Route path="/themes" component={Themes} />
       <Route path="/audit-log" component={AuditLog} />

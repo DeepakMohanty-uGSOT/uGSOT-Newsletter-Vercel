@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getListEmployeesQueryKey, getListNewslettersQueryKey, getGetDashboardStatsQueryKey } from "@/lib/api-client";
+import { NEWSLETTER_DRAFTS_QUERY_KEY } from "@/lib/newsletterDraftsApi";
 
 export function useUploadEmployeeFile() {
   const [isUploading, setIsUploading] = useState(false);
@@ -44,7 +45,7 @@ export function useUploadNewsletter() {
   const [isUploading, setIsUploading] = useState(false);
   const queryClient = useQueryClient();
 
-  const uploadNewsletter = async (params: { title: string; topic: string; description?: string; pdf: File; themeId?: number | null }) => {
+  const uploadNewsletter = async (params: { title: string; topic: string; description?: string; pdf: File; themeId?: number | null; draftId?: number }) => {
     setIsUploading(true);
     try {
       const formData = new FormData();
@@ -55,6 +56,10 @@ export function useUploadNewsletter() {
       }
       if (params.themeId != null) {
         formData.append("themeId", String(params.themeId));
+      }
+      // It's a newsletter from now on, so the server deletes the draft.
+      if (params.draftId != null) {
+        formData.append("draftId", String(params.draftId));
       }
       formData.append("pdf", params.pdf);
 
@@ -72,6 +77,7 @@ export function useUploadNewsletter() {
       
       // Invalidate relevant queries
       queryClient.invalidateQueries({ queryKey: getListNewslettersQueryKey() });
+      queryClient.invalidateQueries({ queryKey: NEWSLETTER_DRAFTS_QUERY_KEY });
       queryClient.invalidateQueries({ queryKey: getGetDashboardStatsQueryKey() });
       
       return data;

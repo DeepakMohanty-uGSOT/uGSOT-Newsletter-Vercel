@@ -39,6 +39,8 @@ export type AuditAction =
   | "admin.login_failed"
   | "admin.default_password_change"
   | "newsletter.ai_details"
+  | "newsletter.draft_create"
+  | "newsletter.draft_delete"
   | "newsletter.upload"
   | "newsletter.update"
   | "newsletter.delete"

@@ -33,6 +33,8 @@ const ACTION_LABELS: Record<string, string> = {
   "admin.login_failed": "Failed login",
   "admin.default_password_change": "Changed default password",
   "newsletter.ai_details": "Used AI for newsletter details",
+  "newsletter.draft_create": "Saved newsletter draft",
+  "newsletter.draft_delete": "Deleted newsletter draft",
   "newsletter.upload": "Uploaded newsletter",
   "newsletter.update": "Edited newsletter",
   "newsletter.delete": "Moved newsletter to trash",

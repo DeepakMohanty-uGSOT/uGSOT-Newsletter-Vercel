@@ -1,6 +1,5 @@
 import { Router, type IRouter } from "express";
 import multer from "multer";
-import { createClient } from "@supabase/supabase-js";
 import { db, newslettersTable, employeesTable, emailLogsTable, themesTable } from "../../_lib/db/index.js";
 import { eq, ne, count, sql, desc, and, isNull, isNotNull, lt, lte, inArray } from "drizzle-orm";
 import { requireAuth } from "../middlewares/requireAuth.js";
@@ -14,74 +13,12 @@ import {
   startTracking,
 } from "../lib/emailOpens.js";
 import { logger } from "../lib/logger.js";
+import { deleteNewsletterDraft } from "../lib/newsletterDrafts.js";
+import { createPdfLink, downloadPdfBuffer, removePdfFromStorage, uploadPdfToStorage } from "../lib/pdfStorage.js";
 import { randomUUID } from "crypto";
 
 const router: IRouter = Router();
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 50 * 1024 * 1024 } });
-
-const SUPABASE_URL = process.env.SUPABASE_URL ?? "";
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY ?? "";
-const SUPABASE_STORAGE_BUCKET = process.env.SUPABASE_STORAGE_BUCKET ?? "";
-
-if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY || !SUPABASE_STORAGE_BUCKET) {
-  throw new Error("SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET are required");
-}
-
-const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
-  auth: { persistSession: false, autoRefreshToken: false },
-});
-
-// ---------------------------------------------------------------------------
-// Storage helpers
-// ---------------------------------------------------------------------------
-
-function normalizeStoragePath(value: string): string {
-  if (value.startsWith("newsletters/")) return value;
-  const filename = value.split("/").pop() ?? "";
-  if (!filename) throw new Error("Invalid storage path");
-  return `newsletters/${filename}`;
-}
-
-async function uploadPdfToStorage(buffer: Buffer, originalName: string): Promise<string> {
-  const id = randomUUID();
-  const safeName = originalName.replace(/[^a-zA-Z0-9._-]/g, "_");
-  const storagePath = `newsletters/${id}-${safeName}`;
-
-  const { error } = await supabase.storage
-    .from(SUPABASE_STORAGE_BUCKET)
-    .upload(storagePath, buffer, { contentType: "application/pdf", upsert: false });
-
-  if (error) throw new Error(`Supabase storage upload failed: ${error.message}`);
-  return storagePath;
-}
-
-// Best-effort: supabase-js reports storage failures via `error` rather than
-// throwing, and a leftover file is never worth failing the request over.
-async function removePdfFromStorage(storagePath: string, newsletterId: number): Promise<void> {
-  try {
-    const { error } = await supabase.storage.from(SUPABASE_STORAGE_BUCKET).remove([normalizeStoragePath(storagePath)]);
-    if (error) throw error;
-  } catch (err) {
-    logger.warn({ err, newsletterId }, "Failed to remove PDF from storage");
-  }
-}
-
-async function downloadPdfBuffer(storagePath: string): Promise<Buffer> {
-  const normalized = normalizeStoragePath(storagePath);
-  logger.info({ storagePath: normalized, bucket: SUPABASE_STORAGE_BUCKET }, "Downloading PDF from Supabase");
-
-  const { data, error } = await supabase.storage
-    .from(SUPABASE_STORAGE_BUCKET)
-    .download(normalized);
-
-  if (error || !data) {
-    throw new Error(`Supabase storage download failed: ${error?.message ?? "No data returned"}`);
-  }
-
-  const buf = Buffer.from(await data.arrayBuffer());
-  logger.info({ bytes: buf.length }, "PDF downloaded successfully");
-  return buf;
-}
 
 // ---------------------------------------------------------------------------
 // Theme resolution
@@ -692,7 +629,7 @@ router.get("/newsletters", requireAuth, async (req, res): Promise<void> => {
 });
 
 router.post("/newsletters/upload", requireAuth, upload.single("pdf"), async (req, res): Promise<void> => {
-  const { title, topic, description, themeId: themeIdRaw } = req.body as Record<string, string>;
+  const { title, topic, description, themeId: themeIdRaw, draftId } = req.body as Record<string, string>;
 
   if (!title || !topic) {
     res.status(400).json({ error: "Title and topic are required" });
@@ -746,6 +683,12 @@ router.post("/newsletters/upload", requireAuth, upload.single("pdf"), async (req
 
   req.log.info({ newsletterId: newsletter.id }, "Newsletter created");
   await logAudit(req, { action: "newsletter.upload", targetType: "newsletter", targetId: newsletter.id, targetLabel: newsletter.title });
+  if (draftId) {
+    // It's a real newsletter now. A leftover draft is no reason to call the upload failed.
+    await deleteNewsletterDraft(Number(draftId)).catch((err: unknown) =>
+      req.log.error({ err, draftId }, "Newsletter uploaded, but its draft is still there"),
+    );
+  }
   res.status(201).json({ ...newsletter, totalSent: 0, totalFailed: 0 });
 });
 
@@ -783,7 +726,7 @@ async function purgeNewsletter(newsletter: { id: number; pdfUrl: string }): Prom
 
   // Only after the database agreed, so a failure can't cost a PDF whose
   // newsletter is still around.
-  if (purged.length > 0) await removePdfFromStorage(newsletter.pdfUrl, newsletter.id);
+  if (purged.length > 0) await removePdfFromStorage(newsletter.pdfUrl);
 }
 
 // Purges anything that's been sitting in the trash for 30+ days. Called
@@ -1003,12 +946,12 @@ router.patch("/newsletters/:id", requireAuth, upload.single("pdf"), async (req, 
   } finally {
     // The save didn't go through, so nothing references the file we just
     // uploaded -- don't leave it orphaned in storage.
-    if (!updated && updates.pdfUrl) await removePdfFromStorage(updates.pdfUrl, id);
+    if (!updated && updates.pdfUrl) await removePdfFromStorage(updates.pdfUrl);
   }
   if (!updated) { res.status(404).json({ error: "Newsletter not found" }); return; }
 
   // Only once the row points at the new file is the old one safe to remove.
-  if (updates.pdfUrl) await removePdfFromStorage(existing.pdfUrl, id);
+  if (updates.pdfUrl) await removePdfFromStorage(existing.pdfUrl);
 
   req.log.info({ newsletterId: id, changed }, "Newsletter updated");
   await logAudit(req, {
@@ -1402,21 +1345,12 @@ router.get("/newsletters/:id/pdf", requireAuth, async (req, res): Promise<void> 
   if (!newsletter) { res.status(404).json({ error: "Newsletter not found" }); return; }
 
   try {
-    const storagePath = normalizeStoragePath(newsletter.pdfUrl);
     const safeTitle = newsletter.title.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-    const downloadName = req.query.download === "1" ? `${safeTitle || "newsletter"}.pdf` : null;
-    const { data, error } = await supabase.storage
-      .from(SUPABASE_STORAGE_BUCKET)
-      .createSignedUrl(storagePath, 60 * 10, downloadName ? { download: downloadName } : undefined);
-
-    if (error || !data?.signedUrl) {
-      req.log.error({ error }, "Failed to create signed URL");
-      res.status(500).json({ error: "Failed to download PDF" });
-      return;
-    }
+    const downloadName = req.query.download === "1" ? `${safeTitle || "newsletter"}.pdf` : undefined;
+    const link = await createPdfLink(newsletter.pdfUrl, downloadName);
     // The target changes when the PDF is replaced, and expires regardless.
     res.set("Cache-Control", "no-store");
-    res.redirect(data.signedUrl);
+    res.redirect(link);
   } catch (err) {
     req.log.error({ err }, "Failed to stream PDF");
     res.status(500).json({ error: "Failed to download PDF" });
